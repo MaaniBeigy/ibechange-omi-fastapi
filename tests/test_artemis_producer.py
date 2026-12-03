@@ -340,7 +340,8 @@ class TestArtemisProducerSend:
         user_id = uuid4()
         notifications = [
             {"id": "1", "type": "recommendation", "mission": "m1"},
-            {"id": "2", "type": "reminder", "mission": "m2"},
+            {"id": "2", "type": "hour_reminder", "mission": "m2"},
+            {"id": "3", "type": "day_reminder", "mission": "m3"},
         ]
         start = datetime.now(timezone.utc)
         end = start + timedelta(hours=1)
@@ -354,6 +355,12 @@ class TestArtemisProducerSend:
 
         assert msg_id.startswith("omi-")
         mock_artemis_connection.send.assert_called_once()
+        body = json.loads(mock_artemis_connection.send.call_args.kwargs["body"])
+        assert body["notification_plan"]["notifications"] == [
+            notifications[0],
+            dict(notifications[1], type="reminder"),
+            dict(notifications[2], type="reminder"),
+        ]
 
 
 class TestGetArtemisProducer:

@@ -98,6 +98,15 @@ def test_daily_plan_worker_retry_and_replacement(database, epoch, monkeypatch):
         assert [r.scheduled_for.hour for r in rows] == [8, 14, 15]
         assert [r.scheduled_for.minute for r in rows] == [0, 45, 45]
         assert rows[-1].scheduled_for < rows[-1].deadline
+    for minutes, content_id, subtype in (
+        (405, "PRh1", "hour_reminder"),
+        (465, "PRd5", "day_reminder"),
+    ):
+        slot = epoch + timedelta(minutes=minutes)
+        item = _query(client, slot, "notification_plans").json()[uid]["contents"][0]
+        assert (item["id"], item["type"]) == (content_id, "reminder")
+        cs_plan = _query(client, slot).json()["recommendation_plans"][0]["plans"][0]
+        assert cs_plan["content_type"] == subtype
     cancel = daily_plan(
         day, plan_id="1842.1", created_at=f"{day}T18:05:00", contents=[]
     )
@@ -279,7 +288,21 @@ def test_cronicle_uses_same_cs_for_refresh_and_returned_plans(
                 headers={},
                 json=lambda: {"recommendation_plans": [{"user_id": uid}]},
             ),
-            Mock(status_code=200, headers={}, json=lambda: {}),
+            Mock(
+                status_code=200,
+                headers={},
+                json=lambda: {
+                    uid: {
+                        "contents": [
+                            {
+                                "id": "PRh1",
+                                "type": "reminder",
+                                "send_timestamp": "2026-11-23T12:00:00Z",
+                            }
+                        ]
+                    }
+                },
+            ),
         ]
     )
     post = Mock(return_value=Mock(status_code=200))
@@ -294,7 +317,8 @@ def test_cronicle_uses_same_cs_for_refresh_and_returned_plans(
             run_name="__main__",
         )
     assert get.call_args_list[0].args == (expected + "/selected_contents",)
-    first, second = post.call_args_list
+    first, eut, second = post.call_args_list
+    assert eut.args == ("http://vu.invalid/internal/recommendations/",)
     assert first.args == ("http://omi.invalid/selected_contents",)
     assert first.kwargs["json"] == selections
     assert second.args == (expected + "/recommendation_plans",)
@@ -317,7 +341,7 @@ def test_cronicle_logs_empty_cs_refresh(monkeypatch, caplog):
 
 def test_delivery_script_retries_same_committed_send(monkeypatch, caplog):
     from datetime import datetime, timezone
-    from unittest.mock import Mock
+    from unittest.mock import Mock, call
 
     from scripts import omi_module_live_artemis as live
 
@@ -347,18 +371,16 @@ def test_delivery_script_retries_same_committed_send(monkeypatch, caplog):
     monkeypatch.setattr(live.requests, "post", post)
     with caplog.at_level(logging.INFO):
         live.deliver_http(now)
-    assert [entry.args[0].split("/")[-1] for entry in post.call_args_list] == [
-        "recommendation_plans",
-        "recommendations",
-    ]
     url = "http://vu.invalid/internal/recommendations/"
-    post.assert_called_with(
+    eut, cs = post.call_args_list
+    assert eut == call(
         url,
         json={uid: {"contents": [dict(item, send_timestamp="2026-11-20T14:15:00Z")]}},
         headers=live.HEADERS_EUT_POST,
         timeout=30,
         allow_redirects=False,
     )
+    assert cs.args == (live.build_url(live.CS_BASE, "/recommendation_plans"),)
     assert f"EUT POST {url} returned HTTP 200 (notifications=1)" in caplog.messages
     assert uid not in caplog.text
 
@@ -541,7 +563,7 @@ def test_cronicle_delivers_around_infeasible_daily_plans(
     reminder = {"id": "D", "type": "day_reminder"}
     resource = {"id": "S", "type": "resource"}
     selections = {
-        first: daily_plan(epoch.date(), contents=[resource]),
+        first: daily_plan(epoch.date(), contents=[reminder]),
         overflow1: daily_plan(
             epoch.date(), plan_id="p3", contents=[resource] * 3 + [reminder]
         ),
@@ -562,13 +584,28 @@ def test_cronicle_delivers_around_infeasible_daily_plans(
     with caplog.at_level(logging.INFO):
         live.deliver_http(epoch)
 
-    cs, eut = post.call_args_list
+    eut, cs = post.call_args_list
     assert {p["user_id"] for p in cs.kwargs["json"]["recommendation_plans"]} == {
         first,
         last,
     }
     assert eut.args == ("http://eut.invalid/internal/recommendations/",)
     assert set(eut.kwargs["json"]) == {first, last}
+    assert eut.kwargs["json"][first]["contents"][0]["type"] == "reminder"
+    assert eut.kwargs["json"][last]["contents"][0]["type"] == "resource"
+    producer = Mock()
+    monkeypatch.setattr(
+        "app.services.artemis_producer_service.get_artemis_producer", lambda: producer
+    )
+    live.set_notification_plans_artemis(now=epoch)
+    broker_items = [
+        sent.args[1]["notification_plan"]["notifications"][0]
+        for sent in producer.send_message.call_args_list
+    ]
+    assert sorted((item["id"], item["type"]) for item in broker_items) == [
+        ("D", "reminder"),
+        ("S", "resource"),
+    ]
     assert "Skipping infeasible plan p3" in caplog.text
     assert "Skipping infeasible plan p4" in caplog.text
     assert "OMI skipped new decisions for 2" in caplog.text

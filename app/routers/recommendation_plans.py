@@ -26,7 +26,11 @@ from app.services.recommendation_plan_service import (
     current_queue,
     generate_recommendation_plan,
 )
-from app.services.rl_policy import InfeasibleQueueError, load_policy_artifacts
+from app.services.rl_policy import (
+    InfeasibleQueueError,
+    feedback_type,
+    load_policy_artifacts,
+)
 from app.utils.helpers import _aware_utc, _iso_to_utc_aware
 
 logger = logging.getLogger(__name__)
@@ -217,7 +221,7 @@ def get_notification_plans(
                     plan_id=plan.plan_id,
                     id=plan.content_id,
                     send_timestamp=plan.scheduled_for.replace(tzinfo=None),
-                    type=plan.content_type,
+                    type=feedback_type(plan.content_type),
                     mission=plan.mission_id,
                     mission_process_id=plan.mission_process_id,
                     push_text_id=plan.push_text_id,

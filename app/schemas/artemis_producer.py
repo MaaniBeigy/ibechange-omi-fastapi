@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.services.rl_policy import feedback_type
+
 
 class ArtemisPayload(BaseModel):
     """Base class for Artemis payloads with extra fields allowed."""
@@ -33,7 +35,10 @@ def create_notification_plan_message(
     """Create a properly formatted Artemis message for notification plans."""
     notification_plan = ArtemisNotificationPlan(
         user_id=user_id,
-        notifications=notifications,
+        notifications=[
+            dict(item, type=feedback_type(item["type"])) if "type" in item else item
+            for item in notifications
+        ],
         start_time=start_time,
         end_time=end_time,
     )

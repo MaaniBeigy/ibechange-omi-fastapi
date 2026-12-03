@@ -86,10 +86,10 @@ def state_fields(wearer: bool) -> tuple[str, ...]:
 
 
 def feedback_type(content_type):
-    """Artemis may report either reminder subtype as reminder."""
+    """Use the EUT content type for delivery and feedback matching."""
     return (
         "reminder"
-        if content_type in {"hour_reminder", "day_reminder"}
+        if content_type in ("hour_reminder", "day_reminder")
         else content_type
     )
 

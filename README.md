@@ -134,11 +134,6 @@ without CS, EUT or Artemis.
 docker compose --profile checks run --build --rm tests
 ```
 
-The current suite has five failing delivery-script assertions. They expect the
-previous EUT URL or CS posting order, while the revised script posts to EUT
-first and uses a trailing slash. Review the delivery behavior and tests
-together before relying on a passing suite.
-
 Current implementation verification is documented in
 [docs/verification/README.md](docs/verification/README.md). The
 [RL persistence guide](docs/rl-data-model.md) describes the stored records.
@@ -226,7 +221,10 @@ at a time. The reference integration supports `--dag_id 2` to refresh and
 deliver, and `--dag_id 3 --delivery-only` to deliver between refreshes. The
 default delivery mode, `--delivery vu`, posts notification plans to the EUT
 endpoint `/internal/recommendations/` and then posts the corresponding committed
-plans to CS after EUT accepts the batch. An INFO entry records the
+plans to CS after EUT accepts the batch. Both HTTP and Artemis use
+`reminder` for EUT notifications. OMI keeps `day_reminder` and `hour_reminder`
+in its scheduling records and in the recommendation plans returned to CS.
+An INFO entry records the
 HTTP status and notification count for each accepted batch. With `--delivery artemis`, it publishes a
 proposal per send with a stable broker duplicate-detection ID. Configure
 `CS_BASE_URL`, `OMI_BASE_URL` and the selected delivery destination. Cancelling
