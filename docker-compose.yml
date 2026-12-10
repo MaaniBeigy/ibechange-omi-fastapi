@@ -1,0 +1,184 @@
+services:
+  db:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  metabase_db:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER_METABASE}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD_METABASE}
+      POSTGRES_DB: ${POSTGRES_DB_METABASE}
+    volumes:
+      - metabase_data:/var/lib/postgresql/data
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    ports:
+      - "3200:3200"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    env_file:
+      - .env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3200/')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  migrate:
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "app.bootstrap"]
+    env_file: [.env]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  artemis-consumer:
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "app.artemis_consumer"]
+    env_file: [.env]
+    environment:
+      ARTEMIS_CA_CERT: ${ARTEMIS_CA_CERT:+/run/omi-certs/ca}
+      ARTEMIS_CLIENT_CERT: ${ARTEMIS_CLIENT_CERT:+/run/omi-certs/client-cert}
+      ARTEMIS_CLIENT_KEY: ${ARTEMIS_CLIENT_KEY:+/run/omi-certs/client-key}
+    volumes:
+      - ${ARTEMIS_CA_CERT:-/dev/null}:/run/omi-certs/ca:ro
+      - ${ARTEMIS_CLIENT_CERT:-/dev/null}:/run/omi-certs/client-cert:ro
+      - ${ARTEMIS_CLIENT_KEY:-/dev/null}:/run/omi-certs/client-key:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  artemis-wearable-consumer:
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "app.artemis_consumer", "--wearable"]
+    env_file: [.env]
+    environment:
+      ARTEMIS_WEARABLE_QUEUE: ${ARTEMIS_WEARABLE_QUEUE:-int.ibechange.wearable_aggregation}
+      ARTEMIS_CA_CERT: ${ARTEMIS_CA_CERT:+/run/omi-certs/ca}
+      ARTEMIS_CLIENT_CERT: ${ARTEMIS_CLIENT_CERT:+/run/omi-certs/client-cert}
+      ARTEMIS_CLIENT_KEY: ${ARTEMIS_CLIENT_KEY:+/run/omi-certs/client-key}
+    volumes:
+      - ${ARTEMIS_CA_CERT:-/dev/null}:/run/omi-certs/ca:ro
+      - ${ARTEMIS_CLIENT_CERT:-/dev/null}:/run/omi-certs/client-cert:ro
+      - ${ARTEMIS_CLIENT_KEY:-/dev/null}:/run/omi-certs/client-key:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  policy-worker:
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "app.policy_worker"]
+    env_file: [.env]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  test-db:
+    image: postgres:15
+    profiles: [checks]
+    environment:
+      POSTGRES_USER: omi_test
+      POSTGRES_PASSWORD: omi_test
+      POSTGRES_DB: omi_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U omi_test -d omi_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+  tests:
+    build:
+      context: .
+      target: development
+    profiles: [checks]
+    environment:
+      POSTGRES_USER: omi_test
+      POSTGRES_PASSWORD: omi_test
+      POSTGRES_DB: omi_test
+      POSTGRES_HOST: test-db
+      POSTGRES_PORT: 5432
+      TEST_DATABASE_URL: postgresql://omi_test:omi_test@test-db:5432/omi_test
+      POLICY_LEARNING_MODE: frozen
+    depends_on:
+      test-db:
+        condition: service_healthy
+    command: ["sh", "-c", "black --check app scripts tests migrations && isort --check-only app scripts tests migrations && pytest --cov=app --cov-branch --cov-report=term-missing --cov-fail-under=99 tests/"]
+
+
+  learning-check:
+    build:
+      context: .
+      target: development
+    profiles: [tools]
+    env_file: [.env]
+    volumes:
+      - .:/app
+    command: ["python", "-m", "scripts.check_policy_learning", "--days", "14", "--seed", "11", "--out", "build/online", "--checkpoint", "build/online/checkpoint.json"]
+
+  learning-check-frozen:
+    build:
+      context: .
+      target: development
+    profiles: [tools]
+    env_file: [.env]
+    volumes:
+      - .:/app
+    command: ["python", "-m", "scripts.check_policy_learning", "--days", "14", "--seed", "11", "--mode", "frozen", "--out", "build/frozen", "--checkpoint", "build/frozen/checkpoint.json"]
+
+  export-artifacts:
+    build:
+      context: .
+      target: development
+    profiles: [tools]
+    volumes:
+      - .:/app
+      - ..:/research
+    command: ["python", "-m", "scripts.train_policy_artifacts", "--log", "/research/notification-reward-engineering/data/learn/wearable_940/decisions.csv.gz", "--run", "/research/notification-reward-engineering/data/learn/wearable_940/run.json", "--config", "configs/omi_concddqn.json", "--out", "build/policy_artifacts", "--limit", "20000", "--scan-limit", "5000000", "--steps", "2000", "--seed", "20261104", "--checkpoint-dir", "build/pretraining-checkpoints"]
+
+  metabase:
+    image: metabase/metabase:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    depends_on:
+      - metabase_db
+      - db
+
+volumes:
+  postgres_data:
+  metabase_data:
+    external: true
