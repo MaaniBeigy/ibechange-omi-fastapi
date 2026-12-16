@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:15
+    command: ["postgres", "-c", "timezone=UTC"]
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}

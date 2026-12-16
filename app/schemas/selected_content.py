@@ -1,19 +1,10 @@
-import os
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from typing import Dict, List, Literal, Optional
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-
-def cs_time(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        zone = ZoneInfo(os.getenv("POLICY_TIMEZONE", "Europe/Berlin"))
-        value = value.replace(tzinfo=zone)
-        if value.utcoffset() != value.replace(fold=1).utcoffset():
-            raise ValueError("Offset required for ambiguous or missing CS clock time")
-    return value.astimezone(timezone.utc)
+from app.utils.helpers import _to_utc
 
 
 class ContentItem(BaseModel):
@@ -28,6 +19,11 @@ class ContentItem(BaseModel):
     deadline: Optional[datetime] = None
     mission_process_id: Optional[int] = None
     task_step_id: Optional[str] = None
+
+    @field_validator("latest_time")
+    @classmethod
+    def normalize_latest_time(cls, value):
+        return _to_utc(value)
 
     @model_validator(mode="after")
     def check_reminder_deadline(self):
@@ -53,6 +49,14 @@ class SelectedContentCreate(BaseModel):
     def normalize_plan_id(cls, value):
         return str(value) if isinstance(value, UUID) else value
 
+    @field_validator(
+        "created_at", "task_scheduled_for", "mission_start_time", "mission_end_time"
+    )
+    @classmethod
+    def normalize_timestamp(cls, value):
+        """CS sends UTC, including timestamps without an explicit offset."""
+        return _to_utc(value)
+
     @model_validator(mode="after")
     def normalize_plan(self):
         if self.delivery_date is not None:
@@ -64,15 +68,6 @@ class SelectedContentCreate(BaseModel):
                 raise ValueError(
                     "Daily plans require created_at, mission_id and mission_process_id"
                 )
-            for field in (
-                "created_at",
-                "task_scheduled_for",
-                "mission_start_time",
-                "mission_end_time",
-            ):
-                value = getattr(self, field)
-                if value is not None:
-                    setattr(self, field, cs_time(value))
         else:
             UUID(self.plan_id)
             if self.task_scheduled_for is not None or self.created_at is not None:
@@ -89,8 +84,6 @@ class SelectedContentCreate(BaseModel):
                 item.mission_process_id = self.mission_process_id
             if not item.mission_id:
                 raise ValueError("Missing mission_id")
-            if item.latest_time is not None:
-                item.latest_time = cs_time(item.latest_time)
             if item.type == "hour_reminder" and self.task_scheduled_for is None:
                 raise ValueError("hour_reminder requires task_scheduled_for")
             if item.type == "day_reminder" and self.delivery_date is None:

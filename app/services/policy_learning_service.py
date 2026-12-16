@@ -3,7 +3,6 @@
 import hashlib
 import os
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import numpy as np
 from sqlalchemy import text
@@ -20,7 +19,7 @@ from app.models.policy_learning import (
 from app.rl.learner import ConstrainedConservativeDoubleDQN, TrainingConfig
 from app.services.rl_observations import _identity
 from app.services.rl_policy import PolicyArtifact
-from app.utils.helpers import _aware_utc, _to_naive_utc
+from app.utils.helpers import _aware_utc, _to_naive_utc, policy_timezone
 
 
 def learning_mode() -> str:
@@ -74,7 +73,7 @@ def record_next_state(db: Session, current: PolicyDecision) -> None:
         ).first()
     ):
         return
-    zone = ZoneInfo(os.getenv("POLICY_TIMEZONE", "Europe/Berlin"))
+    zone = policy_timezone()
     same_episode = (
         _aware_utc(previous.decided_at).astimezone(zone).date()
         == _aware_utc(current.decided_at).astimezone(zone).date()
@@ -347,6 +346,7 @@ def prepare_policy(
     learner = ConstrainedConservativeDoubleDQN(
         artifact, seed=participant_seed(user_id, artifact)
     )
+    zone = policy_timezone()
     if stored is None:
         stored = PolicyLearner(
             user_id=user_id,
@@ -355,7 +355,7 @@ def prepare_policy(
             checkpoint=learner.checkpoint(),
             started_at=epoch,
             updated_at=epoch,
-            policy_timezone=os.getenv("POLICY_TIMEZONE", "Europe/Berlin"),
+            policy_timezone=zone.key,
         )
         db.add(stored)
         db.flush()
@@ -366,6 +366,8 @@ def prepare_policy(
         )
     else:
         learner.restore(stored.checkpoint)
+        # Existing learners must follow the same calendar as new decisions.
+        stored.policy_timezone = zone.key
     fresh = db.exec(
         stream.where(
             PolicyTransition.status == "released",
@@ -373,7 +375,6 @@ def prepare_policy(
             PolicyTransition.consumed_at == None,
         ).order_by(PolicyTransition.released_at, PolicyTransition.id)
     ).all()
-    zone = ZoneInfo(stored.policy_timezone)
     day = (
         epoch.astimezone(zone).date()
         - _aware_utc(stored.started_at).astimezone(zone).date()

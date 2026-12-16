@@ -1,7 +1,7 @@
 import json
 import logging
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,6 +14,7 @@ from app.models.recommendation_plan import RecommendationPlan
 from app.routers import recommendation_plans as router
 from app.schemas.selected_content import SelectedContentCreate
 from app.services.artemis_update_service import process_artemis_message
+from app.services.recommendation_plan_service import current_queue
 from app.services.rl_policy import PolicyArtifact
 from tests.test_policy_plans import _confirm_latest_plan, _query, database, epoch
 
@@ -114,7 +115,7 @@ def test_daily_plan_worker_retry_and_replacement(database, epoch, monkeypatch):
             "hour_reminder",
             "day_reminder",
         ]
-        assert [r.scheduled_for.hour for r in rows] == [8, 14, 15]
+        assert [r.scheduled_for.hour for r in rows] == [10, 16, 17]
         assert [r.scheduled_for.minute for r in rows] == [0, 45, 45]
         assert rows[-1].scheduled_for < rows[-1].deadline
     cancel = daily_plan(
@@ -179,12 +180,74 @@ def test_strict_latest_time_and_catalog_contract(database, epoch):
         {"delivery_date": None},
         {"task_scheduled_for": None},
         {"contents": [{"id": "R", "type": "resource", "mission_id": "wrong"}]},
-        {"task_scheduled_for": "2026-10-25T02:30:00"},
     ],
 )
 def test_daily_contract_rejects_inconsistent_headers(change):
     with pytest.raises(ValueError):
         SelectedContentCreate.model_validate(daily_plan("2026-10-25", **change))
+
+
+@pytest.mark.parametrize(
+    "day", ["2026-01-15", "2026-03-29", "2026-07-15", "2026-10-25"]
+)
+def test_cs_timestamps_are_utc_even_at_clock_changes(day, monkeypatch):
+    monkeypatch.delenv("POLICY_TIMEZONE", raising=False)
+    payload = daily_plan(
+        day,
+        task_scheduled_for=f"{day}T02:30:00",
+        mission_start_time=f"{day}T00:05:00+02:00",
+        mission_end_time=f"{day}T22:00:00-01:00",
+    )
+    plan = SelectedContentCreate.model_validate(payload).model_dump(mode="json")
+    assert plan["created_at"] == f"{day}T01:05:12Z"
+    assert plan["task_scheduled_for"] == f"{day}T02:30:00Z"
+    assert plan["contents"][-1]["latest_time"] == f"{day}T19:00:00Z"
+    yesterday = datetime.fromisoformat(day).date() - timedelta(days=1)
+    assert plan["mission_start_time"] == f"{yesterday}T22:05:00Z"
+    assert plan["mission_end_time"] == f"{day}T23:00:00Z"
+
+
+def test_daily_queue_switches_at_utc_midnight(database, monkeypatch):
+    monkeypatch.delenv("POLICY_TIMEZONE", raising=False)
+    client, engine = database
+    uid = uuid4()
+    midnight = datetime(2026, 10, 26, tzinfo=timezone.utc)
+    before = midnight - timedelta(seconds=1)
+    for day in (before.date(), midnight.date()):
+        payload = daily_plan(day, plan_id=str(day))
+        assert (
+            client.post("/selected_contents/", json={str(uid): payload}).status_code
+            == 200
+        )
+        # Equivalent offset-qualified retries are the same CS revision.
+        payload["task_scheduled_for"] = f"{day}T19:00:00+01:00"
+        assert (
+            client.post("/selected_contents/", json={str(uid): payload}).status_code
+            == 200
+        )
+    with Session(engine) as db:
+        assert current_queue(db, uid, before).delivery_date == before.date()
+        assert current_queue(db, uid, midnight).delivery_date == midnight.date()
+
+
+@pytest.mark.parametrize("month", [1, 7])
+def test_quiet_hours_end_at_seven_utc_in_winter_and_summer(
+    database, month, monkeypatch
+):
+    client, engine = database
+    uid = str(uuid4())
+    awake = datetime(2026, month, 15, 7, tzinfo=timezone.utc)
+    payload = daily_plan(awake.date(), contents=[{"id": "R", "type": "recommendation"}])
+    assert client.post("/selected_contents/", json={uid: payload}).status_code == 200
+    monkeypatch.setattr(
+        PolicyArtifact, "greedy_action", lambda self, values, mask: int(mask[1])
+    )
+    assert policy_worker.run_epoch(engine, awake - timedelta(minutes=15)) == 1
+    assert policy_worker.run_epoch(engine, awake) == 1
+    with Session(engine) as db:
+        decisions = db.exec(select(PolicyDecision).order_by(PolicyDecision.decided_at))
+        assert [row.action for row in decisions] == [0, 1]
+        assert db.exec(select(RecommendationPlan)).one().scheduled_for == awake
 
 
 def test_revised_artemis_events_preserve_feedback_and_mission_status(database):
@@ -339,7 +402,6 @@ def test_cronicle_logs_empty_cs_refresh(monkeypatch, caplog):
 
 
 def test_delivery_script_retries_same_committed_send(monkeypatch, caplog):
-    from datetime import datetime, timezone
     from unittest.mock import Mock
 
     from scripts import omi_module_live_artemis as live
@@ -365,6 +427,9 @@ def test_delivery_script_retries_same_committed_send(monkeypatch, caplog):
     first, second = producer.send_message.call_args_list
     assert first.kwargs == second.kwargs and first.kwargs["duplicate_id"]
     assert first.args[1]["notification_plan"]["notifications"] == [item]
+    item["send_timestamp"] += "Z"
+    live.set_notification_plans_artemis(now=now)
+    assert producer.send_message.call_args.kwargs == first.kwargs
     monkeypatch.setattr(live, "EUT_BASE", "http://vu.invalid")
     post = Mock()
     post.return_value.status_code = 200
@@ -389,7 +454,6 @@ def test_delivery_script_retries_same_committed_send(monkeypatch, caplog):
 
 @pytest.mark.parametrize("status", [302, 503])
 def test_eut_unsuccessful_post_and_empty_window(monkeypatch, caplog, status):
-    from datetime import datetime, timezone
     from unittest.mock import Mock
 
     from scripts import omi_module_live_artemis as live
@@ -448,8 +512,6 @@ def test_delivery_cli_routes_to_one_destination(monkeypatch, options, expected):
 
 
 def test_revise_precommitted_epoch_replaces_the_successor(database, epoch, monkeypatch):
-    from datetime import datetime
-
     from app.models.policy_learning import PolicyTransition
     from app.routers import selected_contents
     from app.services import recommendation_plan_service
@@ -571,7 +633,11 @@ def test_cronicle_delivers_around_infeasible_daily_plans(
     reminder = {"id": "D", "type": "day_reminder"}
     resource = {"id": "S", "type": "resource"}
     selections = {
-        first: daily_plan(epoch.date(), contents=[resource]),
+        first: daily_plan(
+            epoch.date(),
+            contents=[resource],
+            mission_start_time="2026-09-28T09:00:00+02:00",
+        ),
         overflow1: daily_plan(
             epoch.date(), plan_id="p3", contents=[resource] * 3 + [reminder]
         ),
@@ -607,6 +673,12 @@ def test_cronicle_delivers_around_infeasible_daily_plans(
     }
     assert eut.args == ("http://eut.invalid/internal/recommendations",)
     assert set(eut.kwargs["json"]) == {first, last}
+    notification = eut.kwargs["json"][first]["contents"][0]
+    assert notification["send_timestamp"] == "2026-09-28T10:00:00Z"
+    assert notification["selection_timestamp"] == "2026-09-28T07:00:00Z"
+    assert eut.kwargs["json"][first]["created_at"] == "2026-09-28T01:05:12Z"
+    for bucket in cs.kwargs["json"]["recommendation_plans"]:
+        assert bucket["plans"][0]["scheduled_for"] == notification["send_timestamp"]
     assert "Skipping infeasible plan p3" in caplog.text
     assert "Skipping infeasible plan p4" in caplog.text
     assert "OMI skipped new decisions for 2" in caplog.text
@@ -630,7 +702,6 @@ def test_legacy_request_cannot_drop_daily_constraints(fields):
 
 
 def test_eut_notification_timestamp_has_at_least_60_seconds_lead(monkeypatch):
-    from datetime import datetime, timezone
     from unittest.mock import Mock
 
     from scripts import omi_module_live_artemis as live
@@ -658,7 +729,6 @@ def test_eut_notification_timestamp_has_at_least_60_seconds_lead(monkeypatch):
 
 
 def test_eut_buffer_does_not_send_a_plan_after_its_deadline(monkeypatch):
-    from datetime import datetime, timezone
     from unittest.mock import Mock
 
     from scripts import omi_module_live_artemis as live
@@ -712,7 +782,6 @@ def test_eut_buffer_does_not_send_a_plan_after_its_deadline(monkeypatch):
 def test_worker_created_plan_is_recovered_and_submitted_only_once(
     database, epoch, monkeypatch
 ):
-    from datetime import datetime, timezone
     from unittest.mock import Mock
 
     from scripts import omi_module_live_artemis as live
@@ -774,7 +843,6 @@ def test_worker_created_plan_is_recovered_and_submitted_only_once(
 
 
 def test_eut_rejects_unmatched_attempt_before_sending(monkeypatch):
-    from datetime import datetime, timezone
     from unittest.mock import Mock
 
     from scripts import omi_module_live_artemis as live
@@ -808,7 +876,6 @@ def test_eut_rejects_unmatched_attempt_before_sending(monkeypatch):
 
 
 def test_eut_does_not_submit_after_confirmation_interval(monkeypatch):
-    from datetime import datetime, timezone
     from unittest.mock import Mock
 
     from scripts import omi_module_live_artemis as live

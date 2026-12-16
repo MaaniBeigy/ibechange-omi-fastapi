@@ -301,6 +301,35 @@ def test_invalid_checkpoint_rolls_back_reward_release_and_does_not_reset(
         )
 
 
+def test_existing_learner_and_transitions_switch_at_utc_midnight(
+    learning_database, policy, monkeypatch
+):
+    monkeypatch.setenv("POLICY_LEARNING_MODE", "online")
+    monkeypatch.delenv("POLICY_TIMEZONE", raising=False)
+    with Session(learning_database) as db:
+        user, selected = add_user(db)
+        service.prepare_policy(db, user.id, policy, NOW)
+        stored = db.exec(select(PolicyLearner)).one()
+        assert stored.policy_timezone == "UTC"
+        stored.policy_timezone = "Europe/Berlin"
+        db.commit()
+        late = NOW.replace(hour=23, minute=45)
+        midnight = late + timedelta(minutes=15)
+        add_decision(db, user, selected, policy, NOW.replace(hour=21))
+        add_decision(db, user, selected, policy, late)
+        assert db.exec(select(PolicyTransition)).one().bootstrap == 1
+        current = service.prepare_policy(db, user.id, policy, late)
+        assert current.metadata["learning_day"] == 0
+        db.commit()
+        assert stored.policy_timezone == "UTC"
+        add_decision(db, user, selected, policy, midnight)
+        assert db.exec(
+            select(PolicyTransition).where(PolicyTransition.bootstrap == 0)
+        ).one()
+        next_day = service.prepare_policy(db, user.id, policy, midnight)
+        assert next_day.metadata["learning_day"] == 1
+
+
 def test_day_boundary_device_change_and_empty_queue_close_once(
     learning_database, policy
 ):

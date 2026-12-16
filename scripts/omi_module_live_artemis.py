@@ -151,7 +151,8 @@ def set_notification_plans_artemis(**context):
             for item in bucket["contents"]:
                 item = dict(item)
                 item.pop("attempt_id", None)
-                when = item["send_timestamp"]
+                # Keep the original duplicate ID across the switch to explicit UTC.
+                when = item["send_timestamp"].removesuffix("Z").removesuffix("+00:00")
                 message = {
                     "notification_plan": {
                         "user_id": user_id,

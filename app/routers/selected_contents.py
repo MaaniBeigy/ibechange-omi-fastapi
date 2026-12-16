@@ -1,9 +1,7 @@
 import logging
-import os
 from datetime import datetime, timezone
 from typing import Dict
 from uuid import UUID, uuid5
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import delete
@@ -22,7 +20,7 @@ from app.models.user import User
 from app.schemas.selected_content import SelectedContentCreate, SelectedContentList
 from app.services.policy_learning_service import lock_user
 from app.services.recommendation_plan_service import _day_bounds
-from app.utils.helpers import _to_utc
+from app.utils.helpers import _iso_utc, _to_utc, policy_timezone
 
 router = APIRouter(prefix="/selected_contents", tags=["Selected Contents"])
 
@@ -68,9 +66,7 @@ def _ensure_catalog(db, contents):
 def _replace_day(db, selected):
     """Retire unconfirmed sends and revoke decisions for grid instants still ahead."""
     now = datetime.now(timezone.utc)
-    start, end = _day_bounds(
-        selected.delivery_date, ZoneInfo(os.getenv("POLICY_TIMEZONE", "Europe/Berlin"))
-    )
+    start, end = _day_bounds(selected.delivery_date, policy_timezone())
     decisions = db.exec(
         select(PolicyDecision).where(
             PolicyDecision.user_id == selected.user_id,
@@ -137,15 +133,8 @@ def create_selected_contents(
                 for c in raw_contents_models
             ]
 
-            # Normalize times once
-            mst_utc = (
-                _to_utc(content.mission_start_time)
-                if content.mission_start_time
-                else None
-            )
-            met_utc = (
-                _to_utc(content.mission_end_time) if content.mission_end_time else None
-            )
+            mst_utc = content.mission_start_time
+            met_utc = content.mission_end_time
             # Upsert-by-plan_id (same user): update if exists, else insert
             daily = content.delivery_date is not None
             internal_id = (
@@ -264,15 +253,6 @@ def list_selected_contents(
     user_id: UUID | None = Query(None),
     include_deleted: bool = Query(False),
 ):
-    def _isoz(dt: datetime | None) -> str | None:
-        if dt is None:
-            return None
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        else:
-            dt = dt.astimezone(timezone.utc)
-        return dt.isoformat().replace("+00:00", "Z")
-
     stmt = select(SelectedContent)
     if user_id:
         stmt = stmt.where(SelectedContent.user_id == user_id)
@@ -287,16 +267,16 @@ def list_selected_contents(
         out.setdefault(uid, []).append(
             {
                 "contents": sc.contents or [],
-                "mission_start_time": _isoz(sc.mission_start_time),
-                "mission_end_time": _isoz(sc.mission_end_time),
+                "mission_start_time": _iso_utc(sc.mission_start_time),
+                "mission_end_time": _iso_utc(sc.mission_end_time),
                 "plan_id": sc.source_plan_id or str(sc.id),
                 **(
                     dict(
-                        created_at=_isoz(sc.source_created_at),
+                        created_at=_iso_utc(sc.source_created_at),
                         mission_id=sc.mission_id,
                         mission_process_id=sc.mission_process_id,
                         delivery_date=sc.delivery_date.isoformat(),
-                        task_scheduled_for=_isoz(sc.task_scheduled_for),
+                        task_scheduled_for=_iso_utc(sc.task_scheduled_for),
                     )
                     if sc.delivery_date
                     else {}

@@ -34,17 +34,18 @@ from app.services.rl_policy import (
     policy_kind,
 )
 from app.services.wearable_observations import wearable_observation
-from app.utils.helpers import _aware_utc, _to_naive_utc
+from app.utils.helpers import (
+    _aware_utc,
+    _iso_to_utc_aware,
+    _to_naive_utc,
+    policy_timezone,
+)
 
 DeadlineResolver = Callable[[Session, SelectedContent, dict, datetime], datetime | None]
 
 
 def current_queue(db, user_id, epoch):
-    day = (
-        _aware_utc(epoch)
-        .astimezone(ZoneInfo(os.getenv("POLICY_TIMEZONE", "Europe/Berlin")))
-        .date()
-    )
+    day = _aware_utc(epoch).astimezone(policy_timezone()).date()
     # Once a participant has daily CS plans, a legacy queue must not reappear tomorrow.
     rows = (
         select(SelectedContent)
@@ -77,11 +78,7 @@ def _source_time(value: str) -> datetime | None:
     parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is not None:
         return parsed.astimezone(timezone.utc)
-    zone = ZoneInfo(
-        os.getenv(
-            "ARTEMIS_SCHEDULE_TIMEZONE", os.getenv("POLICY_TIMEZONE", "Europe/Berlin")
-        )
-    )
+    zone = ZoneInfo(os.getenv("ARTEMIS_SCHEDULE_TIMEZONE", "UTC"))
     first = parsed.replace(tzinfo=zone, fold=0)
     second = parsed.replace(tzinfo=zone, fold=1)
     if first.utcoffset() != second.utcoffset():
@@ -96,7 +93,7 @@ def resolve_reminder_deadline(
     db: Session, selected: SelectedContent, content: dict, epoch: datetime
 ) -> datetime | None:
     """Use today's last Artemis step, or the selected mission's global end."""
-    zone = ZoneInfo(os.getenv("POLICY_TIMEZONE", "Europe/Berlin"))
+    zone = policy_timezone()
     day = _aware_utc(epoch).astimezone(zone).date()
     if selected.delivery_date is not None:
         limits = [
@@ -245,7 +242,7 @@ def generate_recommendation_plan(
     ).first():
         return None
 
-    zone = ZoneInfo(os.getenv("POLICY_TIMEZONE", "Europe/Berlin"))
+    zone = policy_timezone()
     local_epoch = epoch.astimezone(zone)
     day = local_epoch.date()
     if selected.delivery_date not in (None, day):
@@ -422,7 +419,7 @@ def generate_recommendation_plan(
             deadline = _aware_utc(deadline)
         else:
             deadline = (
-                datetime.fromisoformat(content["latest_time"])
+                _iso_to_utc_aware(content["latest_time"])
                 if content.get("latest_time")
                 else None
             )

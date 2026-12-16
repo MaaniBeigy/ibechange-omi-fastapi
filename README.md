@@ -152,14 +152,14 @@ worker (`policy-worker`); migrations run first via the `migrate` service.
 
 The API schema is available at `/docs`. `POSTGRES_*` selects the database,
 `ARTEMIS_*` selects the assigned broker queue and optional TLS files,
-`POLICY_TIMEZONE` sets local delivery days, and `ARTEMIS_SCHEDULE_TIMEZONE`
-interprets offset-free task timestamps. `POLICY_ARTIFACT_DIR` optionally selects
+and `TZ`, `POLICY_TIMEZONE` and `ARTEMIS_SCHEDULE_TIMEZONE` should all be
+`UTC`. `POLICY_ARTIFACT_DIR` optionally selects
 an alternative artifact directory. Restart the processes after changing artifacts.
 
 ### Selected Content
 
 The example uses a historical delivery date. Replace the dates and times with
-the current local day to exercise current planning.
+the current UTC day to exercise current planning.
 
 ```bash
 curl -X POST "http://localhost:3200/selected_contents/" -H "Content-Type: application/json" -d '{
@@ -185,13 +185,14 @@ curl -X POST "http://localhost:3200/selected_contents/" -H "Content-Type: applic
 curl "http://localhost:3200/selected_contents/"
 ```
 
-CS sends one ordered revision per participant and local delivery date. A later
+CS sends one ordered revision per participant and UTC delivery date. A later
 `created_at` and new `plan_id` replace outstanding entries for that date. An
 empty list cancels them. Confirmed sends retain their decisions and outcomes.
 A revision received before a committed grid slot can replace that slot. OMI retains the superseded proposal and links the preceding transition to the replacement decision.
-OMI interprets offset-free daily CS timestamps in `POLICY_TIMEZONE`. Supply an
-explicit offset during a daylight-saving clock change. The API also accepts the
-earlier UUID-based queues with per-item mission IDs.
+OMI reads CS timestamps without an offset as UTC and converts explicit offsets
+to UTC. For example, `18:00`, `18:00Z` and `19:00+01:00` on the same date
+represent the same instant. The API returns timestamps with `Z`. The API also
+accepts the earlier UUID-based queues with per-item mission IDs.
 
 The task time and each item's `latest_time` are exclusive cutoffs. Both reminder
 types use the reminder policy class. The hour reminder prefers the final hour
@@ -342,7 +343,7 @@ a machine with the same database settings and artifact directory. Supply the
 participant UUID, device and an offset-qualified time.
 
 ```bash
-python -m scripts.export_policy_checkpoint --user 474dbf4c-8922-4dac-aa35-92632a7bcaf8 --device nonwearer --at 2026-11-18T14:30:00+01:00 --out build/participant.json
+python -m scripts.export_policy_checkpoint --user 474dbf4c-8922-4dac-aa35-92632a7bcaf8 --device nonwearer --at 2026-11-18T13:30:00Z --out build/participant.json
 ```
 
 The export includes the participant's start time, policy time zone, both networks,
@@ -358,7 +359,7 @@ from app.services.rl_policy import load_policy_artifacts
 saved = json.loads(Path("build/participant.json").read_text(encoding="utf-8"))
 learner = ConstrainedConservativeDoubleDQN(load_policy_artifacts()[saved["device"]])
 learner.restore_portable(saved)
-# learner.learn(released_rows, day) uses local calendar days since saved["started_at"].
+# learner.learn(released_rows, day) uses UTC calendar days since saved["started_at"].
 ```
 
 The live worker owns the production timeline. The export reads its ledger and
@@ -420,13 +421,27 @@ The worker makes decisions on the policy grid, and a delivery service sends
 committed plans. Artemis confirmations and openings provide feedback for
 learning.
 
-`POLICY_TIMEZONE` sets the quiet hours and local day for **all participants**
-(default `Europe/Berlin`). Per-participant time zones are not yet supported.
-`ARTEMIS_SCHEDULE_TIMEZONE` sets the zone for Artemis task timestamps without
-an offset. Raw Oura readings use the missing-reading state until a calibrated
-mapping is available.
+### UTC scheduling and deployment
+
+Keep `POLICY_TIMEZONE=UTC` for delivery dates, quiet hours, daily and weekly
+limits and learning. Keep `ARTEMIS_SCHEDULE_TIMEZONE=UTC` for task intervals
+without an offset. Both settings default independently to UTC. The API and
+worker use UTC database sessions. CS and EUT receive UTC timestamps. The
+participant's client handles conversion to local time for display.
+
+When switching an existing installation, update the server's `.env` and
+rebuild and recreate the services. Existing online learners adopt the policy
+time zone on their next update. OMI preserves historical records. If CS sent
+offset-free timestamps before the change, stored daily plans may already have
+shifted times. Request a fresh CS revision with a new `plan_id` and later
+`created_at` for each affected active or upcoming plan. Reusing an existing
+ID with different timestamps returns HTTP 409. Check already submitted sends
+with EUT before replacing them.
 
 ### Artemis wearable aggregation
+
+Raw Oura readings use the missing-reading state until a calibrated mapping
+is available.
 
 Compose also runs `artemis-wearable-consumer`, which subscribes to
 `ARTEMIS_WEARABLE_QUEUE` (default `int.ibechange.wearable_aggregation`). It

@@ -61,6 +61,7 @@ def _window(start_time: str, end_time: str) -> tuple[datetime, datetime]:
 
 def _next_epoch(now: datetime) -> datetime:
     """Return the first decision grid instant that has not passed."""
+    now = _aware_utc(now)
     grid_min = int(load_policy_artifacts()["nonwearer"].metadata["grid_min"])
     grid_seconds = grid_min * 60
     stamp = now.timestamp()
@@ -242,16 +243,12 @@ def get_notification_plans(
                     attempt_id=plan.attempt_id,
                     plan_id=plan.plan_id,
                     id=plan.content_id,
-                    send_timestamp=plan.scheduled_for.replace(tzinfo=None),
+                    send_timestamp=plan.scheduled_for,
                     type=feedback_type(plan.content_type),
                     mission=plan.mission_id,
                     mission_process_id=plan.mission_process_id,
                     push_text_id=plan.push_text_id,
-                    selection_timestamp=(
-                        plan.mission_start_time.replace(tzinfo=None)
-                        if plan.mission_start_time
-                        else None
-                    ),
+                    selection_timestamp=plan.mission_start_time,
                 )
             )
         output[bucket.user_id] = NotificationUserBucket(

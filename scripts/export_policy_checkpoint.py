@@ -16,11 +16,13 @@ from app.models.policy_learning import (
 from app.rl.checkpoint import save_checkpoint
 from app.services.policy_learning_service import restore_policy_at
 from app.services.rl_policy import load_policy_artifacts
+from app.utils.helpers import _aware_utc
 
 
 def export_checkpoint(db, user_id, artifact, at, output, include_audit=False):
     if at.tzinfo is None:
         raise ValueError("Checkpoint time requires a UTC offset")
+    at = _aware_utc(at)
     learner = restore_policy_at(db, user_id, artifact, at)
     stored = db.exec(
         select(PolicyLearner).where(
@@ -74,7 +76,7 @@ def export_checkpoint(db, user_id, artifact, at, output, include_audit=False):
             user_id=str(user_id),
             device=artifact.metadata["device"],
             as_of=at.isoformat(),
-            started_at=stored.started_at.isoformat(),
+            started_at=_aware_utc(stored.started_at).isoformat(),
             policy_timezone=stored.policy_timezone,
             **audit,
             **learner.portable_checkpoint()

@@ -54,7 +54,7 @@ def upgrade():
         op.add_column("PolicyLearner", sa.Column("policy_timezone", sa.String()))
         bind.execute(
             sa.text('UPDATE "PolicyLearner" SET policy_timezone = :zone'),
-            {"zone": os.getenv("POLICY_TIMEZONE", "Europe/Berlin")},
+            {"zone": os.getenv("POLICY_TIMEZONE", "UTC")},
         )
         op.alter_column("PolicyLearner", "policy_timezone", nullable=False)
     if "replay_index" not in {

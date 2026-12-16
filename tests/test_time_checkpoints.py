@@ -2,7 +2,7 @@
 
 import importlib.util
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -150,8 +150,11 @@ def test_historical_continuation_across_wrap_and_refit(
             )
         for instant, expected in [(cut, snapshot), (refit, head)]:
             output = tmp_path / "personal.json"
-            export_checkpoint(db, uid, policy, instant, output, include_audit=True)
+            offset_time = instant.astimezone(timezone(timedelta(hours=1)))
+            export_checkpoint(db, uid, policy, offset_time, output, include_audit=True)
             saved = json.loads(output.read_text())
+            assert saved["as_of"] == instant.isoformat()
+            assert saved["started_at"] == NOW.isoformat()
             assert saved["user_id"] == str(uid)
             assert saved["checkpoint"] == expected
             assert len(saved["training_updates"]) == expected["updates"]

@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
@@ -75,9 +74,7 @@ def database():
 @pytest.fixture
 def epoch(monkeypatch):
     """Keep the tested decision epoch fixed across HTTP calls."""
-    value = datetime(2026, 9, 28, 10, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(
-        timezone.utc
-    )
+    value = datetime(2026, 9, 28, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(router, "_next_epoch", lambda *_: value)
     return value
 
@@ -244,9 +241,7 @@ def test_duplicate_content_ids_are_separate_occurrences(
 
 def test_resource_shares_recommendation_class_cap(database, force_send, monkeypatch):
     client, engine = database
-    epoch = datetime(2026, 9, 28, 10, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(
-        timezone.utc
-    )
+    epoch = datetime(2026, 9, 28, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(router, "_next_epoch", lambda *_: epoch)
     user_id, plan_id = uuid4(), uuid4()
     _post_queue(
@@ -331,9 +326,7 @@ def test_queue_order_cannot_hide_a_supplied_class_minimum(database, epoch):
 
 def test_remaining_queue_continues_next_day(database, force_send, monkeypatch):
     client, engine = database
-    epoch = datetime(2026, 9, 28, 10, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(
-        timezone.utc
-    )
+    epoch = datetime(2026, 9, 28, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(router, "_next_epoch", lambda *_: epoch)
     user_id, plan_id = uuid4(), uuid4()
     _post_queue(
@@ -467,9 +460,7 @@ def test_reminder_uses_todays_artemis_end_date_without_process_in_queue(
     database, force_send, monkeypatch
 ):
     client, engine = database
-    zone = ZoneInfo("Europe/Berlin")
-    local_epoch = datetime(2026, 9, 28, 10, tzinfo=zone)
-    epoch = local_epoch.astimezone(timezone.utc)
+    epoch = datetime(2026, 9, 28, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(router, "_next_epoch", lambda *_: epoch)
     user_id, plan_id = uuid4(), uuid4()
     reminder = _content("M1", "reminder")
@@ -518,9 +509,7 @@ def test_reminder_uses_todays_artemis_end_date_without_process_in_queue(
     response = _query(client, epoch)
     assert response.status_code == 200
     plan = response.json()["recommendation_plans"][0]["plans"][0]
-    assert datetime.fromisoformat(plan["deadline"]) == datetime(
-        2026, 9, 28, 11, tzinfo=zone
-    ).astimezone(timezone.utc)
+    assert plan["deadline"] == "2026-09-28T11:00:00Z"
     with Session(engine) as db:
         process_artemis_message(
             {
@@ -538,7 +527,7 @@ def test_reminder_uses_todays_artemis_end_date_without_process_in_queue(
         selected = db.get(SelectedContent, plan_id)
         assert service.resolve_reminder_deadline(
             db, selected, reminder, epoch + timedelta(minutes=2)
-        ) == datetime(2026, 9, 28, 11, tzinfo=zone).astimezone(timezone.utc)
+        ) == datetime(2026, 9, 28, 11, tzinfo=timezone.utc)
 
 
 def test_other_user_and_mission_schedules_do_not_change_reminder_deadline(
@@ -652,11 +641,12 @@ def test_past_global_mission_end_is_infeasible(database, epoch):
     assert "No safe action completes" in response.json()["detail"]
 
 
-def test_reminder_rejects_ambiguous_artemis_end_date_on_decision_day(database):
+def test_reminder_rejects_ambiguous_end_date_with_explicit_local_source(
+    database, monkeypatch
+):
+    monkeypatch.setenv("ARTEMIS_SCHEDULE_TIMEZONE", "Europe/Berlin")
     client, engine = database
-    epoch = datetime(2026, 10, 25, 1, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(
-        timezone.utc
-    )
+    epoch = datetime(2026, 10, 25, 1, tzinfo=timezone.utc)
     user_id, plan_id = uuid4(), uuid4()
     reminder = {"id": "M1", "type": "reminder", "mission_id": "NM1"}
     _post_queue(client, epoch, user_id, plan_id, [reminder])
@@ -677,6 +667,15 @@ def test_reminder_rejects_ambiguous_artemis_end_date_on_decision_day(database):
         assert service.resolve_reminder_deadline(
             db, selected, reminder, epoch - timedelta(days=1)
         ) == epoch + timedelta(days=1)
+
+
+def test_artemis_source_time_defaults_to_utc_independently_of_policy(monkeypatch):
+    monkeypatch.delenv("ARTEMIS_SCHEDULE_TIMEZONE", raising=False)
+    monkeypatch.setenv("POLICY_TIMEZONE", "Europe/Berlin")
+    for day in ("2026-03-29", "2026-10-25"):
+        expected = datetime.fromisoformat(f"{day}T02:30:00Z")
+        assert service._source_time(f"{day}T02:30:00") == expected
+        assert service._source_time(f"{day}T04:30:00+02:00") == expected
 
 
 def test_artemis_source_time_rejects_ambiguous_local_clock(monkeypatch):
@@ -774,9 +773,7 @@ def test_reminder_deadline_does_not_depend_on_mission_selection(database, epoch)
 
 def test_reminder_deadline_before_decision_is_infeasible(database, monkeypatch):
     client, _ = database
-    epoch = datetime(2026, 9, 28, 10, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(
-        timezone.utc
-    )
+    epoch = datetime(2026, 9, 28, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(router, "_next_epoch", lambda *_: epoch)
     monkeypatch.setattr(
         service,
@@ -793,9 +790,7 @@ def test_five_due_reminders_exceed_daily_class_budget(
     database, force_send, monkeypatch
 ):
     client, engine = database
-    epoch = datetime(2026, 9, 28, 10, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(
-        timezone.utc
-    )
+    epoch = datetime(2026, 9, 28, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(
         service, "resolve_reminder_deadline", lambda *_: epoch + timedelta(hours=6)
     )
@@ -817,9 +812,7 @@ def test_five_due_reminders_exceed_daily_class_budget(
 
 def test_future_fifth_reminder_can_wait_for_next_day(database, force_send, monkeypatch):
     client, engine = database
-    epoch = datetime(2026, 9, 28, 10, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(
-        timezone.utc
-    )
+    epoch = datetime(2026, 9, 28, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(router, "_next_epoch", lambda *_: epoch)
     monkeypatch.setattr(
         service,
@@ -913,6 +906,9 @@ def test_plan_router_rejects_bad_windows_and_accepts_grid_epoch():
     assert reversed_window.value.status_code == 422
     exact = datetime(2026, 9, 28, 10, tzinfo=timezone.utc)
     assert router._next_epoch(exact) == exact
+    assert router._next_epoch(datetime(2026, 9, 28, 9, 59)) == exact
+    offset = datetime.fromisoformat("2026-09-28T11:59:00+02:00")
+    assert router._next_epoch(offset).isoformat() == exact.isoformat()
 
 
 def test_plan_router_uses_latest_selection_for_each_user(database, epoch):
@@ -1187,9 +1183,7 @@ def test_disjoint_confirmed_send_uses_the_class_budget(
     database, force_send, monkeypatch
 ):
     client, engine = database
-    epoch = datetime(2026, 9, 28, 10, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(
-        timezone.utc
-    )
+    epoch = datetime(2026, 9, 28, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(router, "_next_epoch", lambda *_: epoch)
     user_id, plan_id = uuid4(), uuid4()
     _post_queue(client, epoch, user_id, plan_id, [_content("R1"), _content("R2")])
@@ -1393,6 +1387,12 @@ def test_retry_migration_removes_only_occurrence_uniqueness(database):
         )
         migration.op = Operations(MigrationContext.configure(conn))
         migration.upgrade()
+        migration.upgrade()
+        columns = {
+            row["name"]: row["type"]
+            for row in inspect(conn).get_columns("RecommendationPlan")
+        }
+        assert columns["submitted_at"].timezone and columns["submitted_for"].timezone
         constraints = {
             row["name"]
             for row in inspect(conn).get_unique_constraints("RecommendationPlan")

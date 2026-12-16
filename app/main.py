@@ -1,10 +1,9 @@
-import os
 from contextlib import asynccontextmanager
 
-from dotenv import load_dotenv
 from fastapi import FastAPI
-from sqlmodel import SQLModel, create_engine
+from sqlmodel import SQLModel
 
+from app.dependencies import engine
 from app.routers import (
     emotional_wellbeing,
     missions,
@@ -15,19 +14,6 @@ from app.routers import (
 )
 from app.services.policy_learning_service import learning_mode
 from app.services.rl_policy import load_policy_artifacts
-
-load_dotenv()
-
-
-# Database setup
-user = os.getenv("POSTGRES_USER")
-password = os.getenv("POSTGRES_PASSWORD")
-host = os.getenv("POSTGRES_HOST")
-port = os.getenv("POSTGRES_PORT")
-db_name = os.getenv("POSTGRES_DB")
-
-DATABASE_URL = f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
-engine = create_engine(DATABASE_URL, echo=True)
 
 
 def create_db_and_tables():

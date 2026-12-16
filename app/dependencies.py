@@ -13,7 +13,7 @@ port = os.getenv("POSTGRES_PORT")
 db = os.getenv("POSTGRES_DB")
 
 DATABASE_URL = f"postgresql://{user}:{password}@{host}:{port}/{db}"
-engine = create_engine(DATABASE_URL)
+engine = create_engine(DATABASE_URL, connect_args={"options": "-c timezone=UTC"})
 
 
 def get_db():

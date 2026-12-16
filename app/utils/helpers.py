@@ -1,7 +1,9 @@
 import json
+import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
@@ -9,6 +11,11 @@ from app.models.event import Event
 from app.models.user import User
 
 NA_SENTINELS = {"N/A", "NA", "NaN", "", None}
+
+
+def policy_timezone() -> ZoneInfo:
+    """Use one calendar for queue selection, limits and learning."""
+    return ZoneInfo(os.getenv("POLICY_TIMEZONE", "UTC"))
 
 
 def _coerce_by_type(value, typ: str):
@@ -63,9 +70,7 @@ def _minutes_since_midnight(dt: datetime) -> int:
 
 
 def _to_utc(dt: datetime | None) -> datetime | None:
-    if dt is None:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return _aware_utc(dt) if dt is not None else None
 
 
 def _parse_uuid_or_none(value: str) -> Optional[uuid.UUID]:

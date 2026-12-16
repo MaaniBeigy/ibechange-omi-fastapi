@@ -10,15 +10,20 @@ depends_on = None
 
 
 def upgrade():
+    # Fresh installations already have the UTC submission columns from create_all.
     op.add_column(
         "RecommendationPlan",
         sa.Column("submitted_at", sa.DateTime(timezone=True), nullable=True),
+        if_not_exists=True,
     )
     op.add_column(
         "RecommendationPlan",
         sa.Column("submitted_for", sa.DateTime(timezone=True), nullable=True),
+        if_not_exists=True,
     )
-    op.drop_constraint("uq_plan_occurrence_key", "RecommendationPlan", type_="unique")
+    op.drop_constraint(
+        "uq_plan_occurrence_key", "RecommendationPlan", type_="unique", if_exists=True
+    )
 
 
 def downgrade():
