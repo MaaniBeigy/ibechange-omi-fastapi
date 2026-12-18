@@ -430,17 +430,17 @@ def test_delivery_script_retries_same_committed_send(monkeypatch, caplog):
     item["send_timestamp"] += "Z"
     live.set_notification_plans_artemis(now=now)
     assert producer.send_message.call_args.kwargs == first.kwargs
-    monkeypatch.setattr(live, "EUT_BASE", "http://vu.invalid")
+    monkeypatch.setattr(live, "EUT_BASE", "http://vu.invalid/")
     post = Mock()
     post.return_value.status_code = 200
     monkeypatch.setattr(live.requests, "post", post)
     with caplog.at_level(logging.INFO):
         live.deliver_http(now)
-    assert [entry.args[0].split("/")[-1] for entry in post.call_args_list] == [
-        "recommendation_plans",
-        "recommendations",
+    url = "http://vu.invalid/internal/recommendations/"
+    assert [entry.args[0] for entry in post.call_args_list] == [
+        live.CS_BASE + "/recommendation_plans",
+        url,
     ]
-    url = "http://vu.invalid/internal/recommendations"
     post.assert_called_with(
         url,
         json={uid: {"contents": [dict(item, send_timestamp="2026-11-20T14:15:00Z")]}},
@@ -452,7 +452,7 @@ def test_delivery_script_retries_same_committed_send(monkeypatch, caplog):
     assert uid not in caplog.text
 
 
-@pytest.mark.parametrize("status", [302, 503])
+@pytest.mark.parametrize("status", [302, 308, 503])
 def test_eut_unsuccessful_post_and_empty_window(monkeypatch, caplog, status):
     from unittest.mock import Mock
 
@@ -485,6 +485,8 @@ def test_eut_unsuccessful_post_and_empty_window(monkeypatch, caplog, status):
     )
     with pytest.raises(live.requests.HTTPError, match=f"HTTP {status}"):
         live.deliver_http(now)
+    assert post.call_args.args == ("https://vu.invalid/internal/recommendations/",)
+    assert post.call_args.kwargs["allow_redirects"] is False
     assert (
         post.call_args.kwargs["json"]["user"]["contents"][0]["send_timestamp"]
         == "2026-10-21T14:47:22Z"
@@ -671,7 +673,7 @@ def test_cronicle_delivers_around_infeasible_daily_plans(
         first,
         last,
     }
-    assert eut.args == ("http://eut.invalid/internal/recommendations",)
+    assert eut.args == ("http://eut.invalid/internal/recommendations/",)
     assert set(eut.kwargs["json"]) == {first, last}
     notification = eut.kwargs["json"][first]["contents"][0]
     assert notification["send_timestamp"] == "2026-09-28T10:00:00Z"
@@ -818,7 +820,7 @@ def test_worker_created_plan_is_recovered_and_submitted_only_once(
     eut_posts = [
         call
         for call in post.call_args_list
-        if call.args[0].endswith("/internal/recommendations")
+        if call.args[0].endswith("/internal/recommendations/")
     ]
     assert len(eut_posts) == 1
     item = eut_posts[0].kwargs["json"][user_id]["contents"][0]
@@ -835,7 +837,7 @@ def test_worker_created_plan_is_recovered_and_submitted_only_once(
             [
                 call
                 for call in post.call_args_list
-                if call.args[0].endswith("/internal/recommendations")
+                if call.args[0].endswith("/internal/recommendations/")
             ]
         )
         == 1
