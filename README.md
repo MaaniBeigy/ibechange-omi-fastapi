@@ -220,9 +220,10 @@ For orchestrated delivery, refresh CS selections hourly and poll OMI at least
 once per decision grid, ahead of the desired send. The worker commits one epoch
 at a time. The reference integration supports `--dag_id 2` to refresh and
 deliver, and `--dag_id 3 --delivery-only` to deliver between refreshes. The
-default delivery mode, `--delivery vu`, posts notification plans to the EUT
-endpoint `/internal/recommendations/` and then posts the corresponding committed
-plans to CS after EUT accepts the batch. Both HTTP and Artemis use
+default delivery mode, `--delivery vu`, posts the recommendation plans to CS
+first, then filters the notification batch, applies the timing buffer and posts
+to EUT at `/internal/recommendations/`. A 2xx response records the submission.
+Only a real `notification_sent` event satisfies the queue occurrence. Both HTTP and Artemis use
 `reminder` for EUT notifications. OMI keeps `day_reminder` and `hour_reminder`
 in its scheduling records and in the recommendation plans returned to CS.
 An INFO entry records the
@@ -238,10 +239,10 @@ uses this address when `CS_BASE_URL` is empty or contains the old
 precedence. The hourly job logs the participant count and number of content
 items per delivery date after OMI acknowledges the refresh.
 
-Cronicle requests both plan endpoints with `skip_infeasible=true`. If a
-participant's queue exceeds a daily limit or violates another scheduling
-constraint, OMI rolls back that participant's decision for the epoch, logs the
-participant, plan ID and reason, and continues processing the other queues.
+Cronicle requests both plan endpoints with `skip_infeasible=true`. OMI first
+tries to recover a feasible part of a daily queue. If no item fits or the
+incoming queue exceeds the structural daily limits, OMI skips that participant
+for this epoch, logs the plan ID and reason, and continues with other queues.
 Both endpoints return committed sends in their usual response format, including
 an empty result when nothing is due. The `X-OMI-Infeasible-Participants`
 response header gives the number skipped on that request, which Cronicle logs.
@@ -405,10 +406,24 @@ and older checkpoints may have incomplete update histories.
 
 ### Policy behavior
 
-At each decision time, OMI chooses whether to send the next item in the
-participant's ordered queue or wait. It respects quiet hours, spacing, daily
-and weekly limits, and reminder deadlines. If a queue cannot be scheduled
-within those constraints, OMI reports it as infeasible.
+For dated CS plans, OMI tries the complete remaining queue first. If it cannot
+finish, OMI considers smaller subsets in the original CS order. It keeps the
+largest feasible subset and favors earlier queue positions on ties. The policy
+observes only those items. OMI records the original occurrence index and deadline
+and logs exclusions with the plan ID, content ID, index and reason. It recomputes
+eligibility each epoch from the latest CS revision and confirmed sends.
+
+If both sending and waiting are feasible, OMI allows a voluntary wait only when
+the queue could still finish after one additional grid interval. Forced waits
+for quiet hours, spacing or the hour-reminder window still take precedence.
+Blackout spacing is measured from an observed send to the target grid instant,
+including when Cronicle polls ahead of that instant.
+
+A revision withdraws old proposals from dispatch. A due or EUT-accepted
+attempt still reserves the participant until confirmation or the original
+grid timeout (15 minutes on INT). At expiry, only items still in the latest
+queue are eligible for retry. An unconfirmed attempt earns no miss penalty.
+The 60-minute opening window starts at the reported send time.
 
 By default, the daily class limits are one to four reminders and one to two
 recommendations or resources, subject to the artifact's total daily cap of four.
