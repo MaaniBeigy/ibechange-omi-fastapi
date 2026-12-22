@@ -1,35 +1,37 @@
-import json
-import uuid
-from datetime import datetime, time, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.dependencies import get_db
-from app.models.event import Event
-from app.models.user import User
-from app.schemas.physical_activity import IndicatorVar, PhysicalActivityRecord
+from app.schemas.physical_activity import PhysicalActivityRecord
 from app.utils.helpers import (
+    _combine_vars_row,
     _ensure_user,
     _insert_event,
     _iso_utc,
     _multiple_row_times,
-    _parse_iso_z,
     _parse_uuid_or_none,
 )
 
 INTENSITY_TO_EVENT = {
     "low": "low_intensity_physical_activity",
+    "light": "low_intensity_physical_activity",
     "medium": "medium_intensity_physical_activity",
+    "moderate": "medium_intensity_physical_activity",
     "high": "high_intensity_physical_activity",
+    "vigorous": "high_intensity_physical_activity",
 }
 
-
-def _combine_vars_row(vars_: List[IndicatorVar], row: List[Any]) -> Dict[str, Any]:
-    return {vars_[i].name: row[i] for i in range(min(len(vars_), len(row)))}
-
+MULTIPLE_META_KEYS = {
+    "start time",
+    "end time",
+    "type activity",
+    "id",
+    "average MET",
+    "duration",
+    "mean heart rate",
+}
 
 router = APIRouter(prefix="/physical_activity", tags=["physical_activity"])
 
@@ -46,8 +48,8 @@ def store_physical_activity(
     - singleindicator: take only FIRST row (if any), map `vars` to that row.
       Event name: 'physical_activity_summary'; null times use the UTC calendar day.
     - multipleindicator: for each row, map `vars` to row dict. Event name is derived from 'type activity':
-        'low'|'medium'|'high' will be put into '{intensity}_intensity_physical_activity'
-      Times: derive using 'id' (YYYY-MM-DD_*) + 'start time'/'end time'.
+        'low'|'light', 'medium'|'moderate', 'high'|'vigorous' map to '{intensity}_intensity_physical_activity'
+      Times: accept ISO-8601 timestamps or legacy 'id' (YYYY-MM-DD_*) + HH:MM:SS.
     - Idempotent on (user_id, name, start_time, end_time, characteristics).
     """
     inserted: List[Dict[str, Any]] = []
@@ -69,22 +71,19 @@ def store_physical_activity(
             first_row = si.rows[0]  # only the first row
             characteristics = _combine_vars_row(si.vars, first_row)
 
-            if rec.source_metadata():
-                characteristics["wearable_source"] = rec.source_metadata()
-            if rec.start_date and rec.end_date:
-                start_dt = _parse_iso_z(rec.start_date)
-                end_dt = _parse_iso_z(rec.end_date)
-            elif rec.day and rec.start_date is None and rec.end_date is None:
-                zone = timezone.utc
-                start_dt = datetime.combine(rec.day, time.min, tzinfo=zone)
-                end_dt = datetime.combine(
-                    rec.day + timedelta(days=1), time.min, tzinfo=zone
-                )
-            else:
+            source = rec.source_metadata()
+            if source:
+                characteristics["wearable_source"] = source
+            try:
+                bounds = rec.envelope_bounds()
+            except ValueError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
+            if bounds is None:
                 raise HTTPException(
                     status_code=422,
                     detail="Supply both starttime and endtime, or day with both null",
                 )
+            start_dt, end_dt = bounds
             ev = _insert_event(
                 db,
                 user_uuid,
@@ -111,20 +110,31 @@ def store_physical_activity(
                 row_dict = _combine_vars_row(mi.vars, row)
 
                 # event name from 'type activity'
-                intensity = str(row_dict.get("type activity", "")).strip().lower()
+                intensity = str(row_dict.get("type activity") or "").strip().lower()
                 event_name = INTENSITY_TO_EVENT.get(intensity, "physical_activity")
 
-                # event times from 'id' date + 'start time'/'end time'
-                start_dt, end_dt = _multiple_row_times(row_dict)
+                # event times from ISO timestamps or legacy 'id' date + HH:MM:SS
+                try:
+                    start_dt, end_dt = _multiple_row_times(
+                        row_dict, default_day=rec.day
+                    )
+                except ValueError as error:
+                    raise HTTPException(status_code=422, detail=str(error)) from error
 
                 characteristics = {
                     "average MET": row_dict.get("average MET"),
                     "duration": row_dict.get("duration"),
                     "mean heart rate": row_dict.get("mean heart rate"),
                 }
+                for key, value in row_dict.items():
+                    if key not in MULTIPLE_META_KEYS:
+                        characteristics[key] = value
 
-                if rec.source_metadata():
-                    characteristics["wearable_source"] = rec.source_metadata()
+                source = rec.source_metadata()
+                if source:
+                    if row_dict.get("id"):
+                        source = {**source, "activity_id": row_dict["id"]}
+                    characteristics["wearable_source"] = source
 
                 ev = _insert_event(
                     db,

@@ -78,20 +78,23 @@ def _replace_day(db, selected):
     ).all()
     future = []
     for decision in decisions:
-        if decision.decided_at > now:
-            decision.superseded_by = selected.id
-            future.append(decision.id)
         if decision.action:
             plan = db.exec(
                 select(RecommendationPlan).where(
                     RecommendationPlan.plan_id == decision.plan_id,
                     RecommendationPlan.scheduled_for == decision.decided_at,
-                    RecommendationPlan.is_deleted == False,
                 )
             ).first()
-            if plan:
+            if plan and not plan.is_deleted:
                 plan.is_deleted = True
                 plan.deleted_at = now
+            # A second revision may arrive before the scheduled send. Retain
+            # the decision for an accepted POST even after it was withdrawn.
+            if plan and plan.submitted_at is not None:
+                continue
+        if decision.decided_at > now:
+            decision.superseded_by = selected.id
+            future.append(decision.id)
     if future:
         # A speculative successor is replaced before its elapsed-time reward can be released.
         db.execute(

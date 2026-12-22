@@ -92,7 +92,11 @@ class UpdateListener(stomp.ConnectionListener):
                 self.stopped.set()
                 return
             if self.wearable:
-                logger.error("Wearable message rejected; leaving it unacknowledged")
+                logger.error(
+                    "Wearable message %s rejected (%s); leaving it unacknowledged",
+                    message_id,
+                    _invalid_reason(error),
+                )
                 self.stopped.set()
                 return
         except Exception:

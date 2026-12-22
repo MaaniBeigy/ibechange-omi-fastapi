@@ -455,17 +455,21 @@ with EUT before replacing them.
 
 ### Artemis wearable aggregation
 
-Raw Oura readings use the missing-reading state until a calibrated mapping
-is available.
+Raw wearable readings use the missing-reading state until calibrated training
+mean/std values are configured (`POLICY_SLEEP_EFFICIENCY_MEAN_PCT` /
+`POLICY_SLEEP_EFFICIENCY_STD_PCT`, `POLICY_STEPS_MEAN` / `POLICY_STEPS_STD`,
+and `POLICY_ACTIVITY_SCORE_MEAN` / `POLICY_ACTIVITY_SCORE_STD`).
 
 Compose also runs `artemis-wearable-consumer`, which subscribes to
 `ARTEMIS_WEARABLE_QUEUE` (default `int.ibechange.wearable_aggregation`). It
-accepts the raw physical-activity and emotional-wellbeing JSON objects, validates
-the OMI UUID in `userid`, and stores their summary and interval events using the
-same logic as the HTTP endpoints. The inbox record and events commit together;
-redelivered message IDs are idempotent. Invalid wearable messages are recorded
-in `ArtemisFailure` and left unacknowledged, so they can be corrected or
-investigated without silently losing the source message.
+accepts the raw physical-activity and emotional-wellbeing JSON objects (including
+ISO-8601 activity-bout timestamps with UUID bout IDs, `light`/`moderate`/`vigorous`
+activity intensities, and sleep timestamp fallbacks via `sleep_*_time_thryve` or
+`day`), validates the OMI UUID in `userid`, and stores their summary and interval
+events using the same logic as the HTTP endpoints. The inbox record and events
+commit together; redelivered message IDs are idempotent. Invalid wearable
+messages are recorded in `ArtemisFailure` and left unacknowledged, so they can be
+corrected or investigated without silently losing the source message.
 
 This default is a **shared queue**: multiple consumers of the same queue compete
 for messages. If OMI needs its own copy, provision a dedicated queue bound to

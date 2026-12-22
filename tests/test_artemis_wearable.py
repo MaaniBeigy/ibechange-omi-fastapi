@@ -211,12 +211,81 @@ def test_sleep_with_missing_timestamps_is_rejected(database):
     )
     document["userid"] = str(uuid4())
     values = document["data"]["singleindicator"]
-    index = [item["name"] for item in values["vars"]].index("bedtime_start")
-    values["rows"][0][index] = None
+    names = [item["name"] for item in values["vars"]]
+    values["rows"][0][names.index("bedtime_start")] = None
+    values["rows"][0][names.index("bedtime_end")] = None
     with Session(database) as db:
+        # With thryve unix_ms present, the record is accepted cleanly.
+        assert service.process_wearable_message(document, "sleep-thryve", db)
+        event = db.exec(select(Event)).one()
+        assert event.event_start_time == datetime(2026, 6, 11, 22, 26, 31)
+        assert event.event_end_time == datetime(2026, 6, 12, 5, 37, 26)
+
+        # With bedtime and thryve unix_ms null, day envelope bounds are used.
+        values["rows"][0][names.index("sleep_start_time_thryve")] = None
+        values["rows"][0][names.index("sleep_end_time_thryve")] = None
+        assert service.process_wearable_message(document, "sleep-day", db)
+        assert len(db.exec(select(Event)).all()) == 2
+
+        # With all timestamp sources removed, the sleep message is rejected.
+        document["day"] = None
         with pytest.raises(ValueError, match="bedtime_start"):
             service.process_wearable_message(document, "bad-sleep", db)
         assert db.get(ArtemisInbox, "bad-sleep") is None
+
+        # Invalid envelope or row timestamps are also rejected cleanly.
+        bad_env = json.loads(json.dumps(document))
+        bad_env["starttime"] = "bad-ts"
+        bad_env["endtime"] = "2026-06-12T08:00:00Z"
+        with pytest.raises(ValueError, match="Invalid wearable event timestamps"):
+            service.process_wearable_message(bad_env, "bad-sleep-env", db)
+
+        bad_row = json.loads(json.dumps(document))
+        bad_row["data"]["singleindicator"]["rows"][0][
+            names.index("bedtime_start")
+        ] = "bad-ts"
+        bad_row["data"]["singleindicator"]["rows"][0][
+            names.index("bedtime_end")
+        ] = "2026-06-12T08:00:00Z"
+        with pytest.raises(ValueError, match="Invalid wearable event timestamps"):
+            service.process_wearable_message(bad_row, "bad-sleep-row", db)
+
+
+def test_updated_2026_12_wearable_fixtures_ingest_via_artemis(database):
+    user_id = str(uuid4())
+    physical_doc = json.loads(
+        (Path(__file__).parent / "fixtures/rct_physical_activity.json").read_text()
+    )
+    physical_doc["userid"] = user_id
+    sleep_doc = json.loads(
+        (
+            Path(__file__).parent / "fixtures/rct_emotional_wellbeing_2026_12.json"
+        ).read_text()
+    )
+    sleep_doc["userid"] = user_id
+    with Session(database) as db:
+        assert service.process_wearable_message(physical_doc, "pa-2026-12", db)
+        assert service.process_wearable_message(sleep_doc, "ew-2026-12", db)
+        events = db.exec(
+            select(Event).order_by(Event.event_name, Event.event_start_time)
+        ).all()
+        assert [event.event_name for event in events] == [
+            "low_intensity_physical_activity",
+            "low_intensity_physical_activity",
+            "physical_activity_summary",
+            "sleep_summary",
+        ]
+        assert events[0].event_start_time == datetime(2026, 12, 4, 6, 33)
+        assert events[0].characteristics["median MET"] == 1.9
+        assert events[0].characteristics["low met minutes"] == 127.2
+        assert events[2].characteristics["steps"] == 2448
+        assert events[3].characteristics["sleep_efficiency_thryve"] == 58.0
+
+        bad_physical = json.loads(json.dumps(physical_doc))
+        bad_physical["data"]["multipleindicator"]["rows"][0][0] = "not-a-time"
+        with pytest.raises(ValueError, match="Invalid wearable event timestamps"):
+            service.process_wearable_message(bad_physical, "pa-bad-bout", db)
+        assert db.get(ArtemisInbox, "pa-bad-bout") is None
 
 
 def test_wearable_main_uses_configured_shared_queue(monkeypatch):

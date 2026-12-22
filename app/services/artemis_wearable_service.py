@@ -9,11 +9,39 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
 from app.models.artemis import ArtemisInbox
-from app.routers.emotional_wellbeing import store_emotional_wellbeing
+from app.routers.emotional_wellbeing import (
+    _extract_sleep_event,
+    store_emotional_wellbeing,
+)
 from app.routers.physical_activity import store_physical_activity
 from app.schemas.emotional_wellbeing import EmotionalWellbeingRecord
 from app.schemas.physical_activity import PhysicalActivityRecord
 from app.services.policy_learning_service import lock_user
+from app.utils.helpers import _combine_vars_row
+
+
+def _validate_sleep_rows(payload: EmotionalWellbeingRecord) -> None:
+    try:
+        fallback_bounds = payload.envelope_bounds()
+    except ValueError as error:
+        raise ValueError("Invalid wearable event timestamps") from error
+    for indicator, bounds in (
+        (payload.data.singleindicator, fallback_bounds),
+        (payload.data.multipleindicators, None),
+    ):
+        if indicator is None:
+            continue
+        for row in indicator.rows:
+            row_dict = _combine_vars_row(indicator.vars, row)
+            try:
+                event = _extract_sleep_event(row_dict, fallback_bounds=bounds)
+            except ValueError as error:
+                raise ValueError("Invalid wearable event timestamps") from error
+            if event is None:
+                raise ValueError(
+                    "Sleep records require bedtime_start and bedtime_end, "
+                    "thryve sleep times, or envelope bounds"
+                )
 
 
 def process_wearable_message(body: str | dict, message_id: str, db: Session) -> bool:
@@ -42,19 +70,7 @@ def process_wearable_message(body: str | dict, message_id: str, db: Session) -> 
         ):
             raise ValueError("Wearable indicator row length does not match vars")
     if pillar == "emotional_wellbeing":
-        for indicator in (
-            payload.data.singleindicator,
-            payload.data.multipleindicators,
-        ):
-            if indicator is None:
-                continue
-            names = [entry.name for entry in indicator.vars]
-            for row in indicator.rows:
-                fields = dict(zip(names, row))
-                if not fields.get("bedtime_start") or not fields.get("bedtime_end"):
-                    raise ValueError(
-                        "Sleep records require bedtime_start and bedtime_end"
-                    )
+        _validate_sleep_rows(payload)
     try:
         user_id = UUID(payload.user_uuid)
     except (ValueError, TypeError, AttributeError) as error:

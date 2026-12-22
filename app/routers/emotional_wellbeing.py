@@ -1,11 +1,11 @@
-import uuid
-from typing import Any, Dict, List, Optional
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session
 
 from app.dependencies import get_db
-from app.schemas.emotional_wellbeing import EmotionalWellbeingRecord, IndicatorVar
+from app.schemas.emotional_wellbeing import EmotionalWellbeingRecord
 from app.utils.helpers import (
     _canon_characteristics,
     _combine_vars_row,
@@ -13,6 +13,7 @@ from app.utils.helpers import (
     _insert_event,
     _iso_utc,
     _parse_iso_z,
+    _parse_unix_ms,
     _parse_uuid_or_none,
     _to_naive_utc,
 )
@@ -20,22 +21,38 @@ from app.utils.helpers import (
 router = APIRouter(prefix="/emotional_wellbeing", tags=["emotional_wellbeing"])
 
 
-def _extract_sleep_event(row_dict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _extract_sleep_event(
+    row_dict: Dict[str, Any],
+    *,
+    fallback_bounds: Optional[Tuple[datetime, datetime]] = None,
+) -> Optional[Dict[str, Any]]:
     """
     Build event payload from a mapped row:
       - name: from 'type_sleep', or 'sleep_summary' when the field is absent
-      - start/end: from 'bedtime_start'/'bedtime_end' (ISO with Z/offset)
-      - characteristics: all other keys except those three
+      - start/end: from 'bedtime_start'/'bedtime_end' (ISO with Z/offset),
+        falling back to 'sleep_start_time_thryve'/'sleep_end_time_thryve' (unix_ms),
+        or envelope bounds for daily summaries
+      - characteristics: all other keys except type_sleep, bedtime_start, bedtime_end
     Returns None if required fields are missing/empty.
     """
     event_name = str(row_dict.get("type_sleep", "sleep_summary") or "").strip()
-    start_raw = row_dict.get("bedtime_start")
-    end_raw = row_dict.get("bedtime_end")
-    if not event_name or not start_raw or not end_raw:
+    if not event_name:
         return None
 
-    start_dt = _parse_iso_z(str(start_raw))
-    end_dt = _parse_iso_z(str(end_raw))
+    start_raw = row_dict.get("bedtime_start")
+    end_raw = row_dict.get("bedtime_end")
+    if start_raw and end_raw:
+        start_dt = _parse_iso_z(str(start_raw))
+        end_dt = _parse_iso_z(str(end_raw))
+    else:
+        thryve_start = _parse_unix_ms(row_dict.get("sleep_start_time_thryve"))
+        thryve_end = _parse_unix_ms(row_dict.get("sleep_end_time_thryve"))
+        if thryve_start is not None and thryve_end is not None:
+            start_dt, end_dt = thryve_start, thryve_end
+        elif fallback_bounds is not None:
+            start_dt, end_dt = fallback_bounds
+        else:
+            return None
 
     characteristics = {
         k: v
@@ -61,8 +78,9 @@ def store_emotional_wellbeing(
     - Create user if not existing.
     - singleindicator: take only FIRST row (if any).
       Derive event_name from 'type_sleep', or use 'sleep_summary' when absent.
-      Derive times from 'bedtime_start'/'bedtime_end'.
-    - multipleindicators: for each row, derive same as above.
+      Derive times from 'bedtime_start'/'bedtime_end', falling back to
+      'sleep_start_time_thryve'/'sleep_end_time_thryve' or envelope bounds.
+    - multipleindicators: for each row, derive from bedtime or thryve timestamps.
     - Idempotent on (user_id, event_name, start_time, end_time, characteristics).
     - Also de-duplicate.
     """
@@ -88,10 +106,15 @@ def store_emotional_wellbeing(
             si = rec.data.singleindicator
             first_row = si.rows[0]
             row_dict = _combine_vars_row(si.vars, first_row)
-            evt = _extract_sleep_event(row_dict)
+            try:
+                fallback_bounds = rec.envelope_bounds()
+                evt = _extract_sleep_event(row_dict, fallback_bounds=fallback_bounds)
+            except ValueError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
             if evt:
-                if rec.source_metadata():
-                    evt["characteristics"]["wearable_source"] = rec.source_metadata()
+                source = rec.source_metadata()
+                if source:
+                    evt["characteristics"]["wearable_source"] = source
                 start_naive = _to_naive_utc(evt["start_dt"])
                 end_naive = _to_naive_utc(evt["end_dt"])
                 canon = _canon_characteristics(evt["characteristics"])
@@ -127,11 +150,15 @@ def store_emotional_wellbeing(
             mi = rec.data.multipleindicators
             for row in mi.rows:
                 row_dict = _combine_vars_row(mi.vars, row)
-                evt = _extract_sleep_event(row_dict)
+                try:
+                    evt = _extract_sleep_event(row_dict)
+                except ValueError as error:
+                    raise HTTPException(status_code=422, detail=str(error)) from error
                 if not evt:
                     continue
-                if rec.source_metadata():
-                    evt["characteristics"]["wearable_source"] = rec.source_metadata()
+                source = rec.source_metadata()
+                if source:
+                    evt["characteristics"]["wearable_source"] = source
                 start_naive = _to_naive_utc(evt["start_dt"])
                 end_naive = _to_naive_utc(evt["end_dt"])
                 canon = _canon_characteristics(evt["characteristics"])

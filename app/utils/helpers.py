@@ -1,7 +1,8 @@
 import json
+import math
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -120,20 +121,49 @@ def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
     return dt.isoformat().replace("+00:00", "Z")
 
 
-def _multiple_row_times(row_dict: Dict[str, Any]) -> Tuple[datetime, datetime]:
+def _parse_unix_ms(value: Any) -> Optional[datetime]:
+    """Convert Unix epoch milliseconds to a timezone-aware UTC datetime."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _parse_activity_time(value: Any, fallback_date: str) -> datetime:
+    raw = "" if value is None else str(value).strip()
+    if not raw:
+        raise ValueError("Missing activity timestamp")
+    if "T" in raw or " " in raw:
+        return _parse_iso_z(raw)
+    if not fallback_date:
+        raise ValueError("Missing activity date for time-only timestamp")
+    suffix = "" if raw.endswith("Z") or "+" in raw or "-" in raw else "Z"
+    return _parse_iso_z(f"{fallback_date}T{raw}{suffix}")
+
+
+def _multiple_row_times(
+    row_dict: Dict[str, Any], default_day: Optional[date] = None
+) -> Tuple[datetime, datetime]:
     """
     Build start/end UTC datetimes from row fields:
-    - date is taken from the 'id' field prefix (YYYY-MM-DD_...)
-    - 'start time' and 'end time' are HH:MM:SS
+    - accepts full ISO-8601 timestamps in 'start time'/'end time' (with offset or Z)
+    - or legacy HH:MM:SS times paired with a YYYY-MM-DD prefix in 'id' or default_day
     """
-    rid = str(row_dict.get("id", ""))
-    date_part = rid.split("_")[0]  # keeps '2025-08-03' from '2025-08-03_activity_1'
-    start_t = str(row_dict.get("start time", "00:00:00"))
-    end_t = str(row_dict.get("end time", "00:00:00"))
-
-    start_iso = f"{date_part}T{start_t}.000000Z"
-    end_iso = f"{date_part}T{end_t}.000000Z"
-    return _parse_iso_z(start_iso), _parse_iso_z(end_iso)
+    rid = str(row_dict.get("id") or "")
+    prefix = rid.split("_")[0]
+    try:
+        date.fromisoformat(prefix)
+        fallback_date = prefix
+    except ValueError:
+        fallback_date = default_day.isoformat() if default_day is not None else ""
+    return (
+        _parse_activity_time(row_dict.get("start time"), fallback_date),
+        _parse_activity_time(row_dict.get("end time"), fallback_date),
+    )
 
 
 def _canon_characteristics(obj: Dict[str, Any]) -> str:

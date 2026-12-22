@@ -1,0 +1,277 @@
+{
+  "dataid": "bf63e35d-8d68-5770-a7ca-b3ddf8f937e3",
+  "userid": "example-user-01",
+  "pillar_id": "emotional_wellbeing",
+  "day": "2026-12-04",
+  "starttime": null,
+  "endtime": null,
+  "analysiscompletedtime": "",
+  "data": {
+    "singleindicator": {
+      "vars": [
+        {
+          "name": "deep_sleep_duration",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "light_sleep_duration",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "rem_sleep_duration",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "bedtime_start",
+          "type": "string",
+          "unit": ""
+        },
+        {
+          "name": "bedtime_end",
+          "type": "string",
+          "unit": ""
+        },
+        {
+          "name": "latency",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "time_in_bed",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "total_sleep_duration",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "sleep_awake_duration_thryve",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "sleep_awake_after_wakeup",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "sleep_latency_thryve",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "sleep_start_time_thryve",
+          "type": "int",
+          "unit": "unix_ms"
+        },
+        {
+          "name": "sleep_end_time_thryve",
+          "type": "int",
+          "unit": "unix_ms"
+        },
+        {
+          "name": "sleep_interruptions_thryve",
+          "type": "int",
+          "unit": "count"
+        },
+        {
+          "name": "sleep_efficiency_thryve",
+          "type": "float",
+          "unit": "%"
+        },
+        {
+          "name": "sleep_quality",
+          "type": "float",
+          "unit": ""
+        },
+        {
+          "name": "sleep_intensity",
+          "type": "float",
+          "unit": ""
+        },
+        {
+          "name": "sleep_regularity",
+          "type": "float",
+          "unit": ""
+        },
+        {
+          "name": "resting_heart_rate",
+          "type": "float",
+          "unit": "bpm"
+        },
+        {
+          "name": "sleep_heart_rate_thryve",
+          "type": "float",
+          "unit": "bpm"
+        },
+        {
+          "name": "sleep_lowest_heart_rate_thryve",
+          "type": "float",
+          "unit": "bpm"
+        },
+        {
+          "name": "rmssd_daily",
+          "type": "float",
+          "unit": "ms"
+        },
+        {
+          "name": "sleep_respiration_rate_thryve",
+          "type": "float",
+          "unit": "breath_per_minute"
+        }
+      ],
+      "rows": [
+        [
+          62,
+          199,
+          93,
+          "2026-12-03T21:24:30.000+01:00",
+          "2026-12-04T07:33:00.000+01:00",
+          26,
+          609,
+          353,
+          256.0,
+          30.0,
+          26.0,
+          1796331030000,
+          1796364180000,
+          153,
+          58.0,
+          17.0,
+          37.39651837524178,
+          62.0,
+          62.0,
+          67.0,
+          1.0,
+          21.0,
+          14.0
+        ]
+      ]
+    },
+    "multipleindicators": {
+      "vars": [
+        {
+          "name": "deep_sleep_duration",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "light_sleep_duration",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "rem_sleep_duration",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "bedtime_start",
+          "type": "string",
+          "unit": ""
+        },
+        {
+          "name": "bedtime_end",
+          "type": "string",
+          "unit": ""
+        },
+        {
+          "name": "latency",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "time_in_bed",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "total_sleep_duration",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "sleep_awake_duration_thryve",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "sleep_awake_after_wakeup",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "sleep_latency_thryve",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "sleep_start_time_thryve",
+          "type": "int",
+          "unit": "unix_ms"
+        },
+        {
+          "name": "sleep_end_time_thryve",
+          "type": "int",
+          "unit": "unix_ms"
+        },
+        {
+          "name": "sleep_interruptions_thryve",
+          "type": "int",
+          "unit": "count"
+        },
+        {
+          "name": "sleep_efficiency_thryve",
+          "type": "float",
+          "unit": "%"
+        },
+        {
+          "name": "sleep_quality",
+          "type": "float",
+          "unit": ""
+        },
+        {
+          "name": "sleep_intensity",
+          "type": "float",
+          "unit": ""
+        },
+        {
+          "name": "sleep_regularity",
+          "type": "float",
+          "unit": ""
+        },
+        {
+          "name": "resting_heart_rate",
+          "type": "float",
+          "unit": "bpm"
+        },
+        {
+          "name": "sleep_heart_rate_thryve",
+          "type": "float",
+          "unit": "bpm"
+        },
+        {
+          "name": "sleep_lowest_heart_rate_thryve",
+          "type": "float",
+          "unit": "bpm"
+        },
+        {
+          "name": "rmssd_daily",
+          "type": "float",
+          "unit": "ms"
+        },
+        {
+          "name": "sleep_respiration_rate_thryve",
+          "type": "float",
+          "unit": "breath_per_minute"
+        }
+      ],
+      "rows": []
+    }
+  }
+}

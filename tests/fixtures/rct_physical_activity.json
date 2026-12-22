@@ -1,0 +1,220 @@
+{
+  "dataid": "ae993c86-18b6-591c-b441-b77033a07128",
+  "userid": "example-user-01",
+  "pillar_id": "physical_activity",
+  "day": "2026-12-04",
+  "starttime": null,
+  "endtime": null,
+  "analysiscompletedtime": "",
+  "data": {
+    "singleindicator": {
+      "vars": [
+        {
+          "name": "steps",
+          "type": "int",
+          "unit": ""
+        },
+        {
+          "name": "active_calories",
+          "type": "int",
+          "unit": "kcal"
+        },
+        {
+          "name": "high_activity_time",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "medium_activity_time",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "low_activity_time",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "sedentary_time",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "total_calories",
+          "type": "float",
+          "unit": "kcal"
+        },
+        {
+          "name": "metabolic_equivalent_daily",
+          "type": "float",
+          "unit": "METs"
+        },
+        {
+          "name": "activity_duration",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "rest_duration",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "active_duration",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "walking_duration",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "active_duration_manual",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "event_low_activity_minutes",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "event_moderate_activity_minutes",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "event_high_activity_minutes",
+          "type": "float",
+          "unit": "minutes"
+        },
+        {
+          "name": "event_low_met_minutes",
+          "type": "float",
+          "unit": "MET * minutes"
+        },
+        {
+          "name": "event_moderate_met_minutes",
+          "type": "float",
+          "unit": "MET * minutes"
+        },
+        {
+          "name": "event_high_met_minutes",
+          "type": "float",
+          "unit": "MET * minutes"
+        }
+      ],
+      "rows": [
+        [
+          2448,
+          131,
+          null,
+          13,
+          94,
+          109,
+          2098.0,
+          1.46875,
+          107.0,
+          212.0,
+          13.0,
+          null,
+          null,
+          68.0,
+          16.0,
+          0.0,
+          136.2,
+          63.9,
+          0.0
+        ]
+      ]
+    },
+    "multipleindicator": {
+      "vars": [
+        {
+          "name": "start time",
+          "type": "string",
+          "unit": ""
+        },
+        {
+          "name": "end time",
+          "type": "string",
+          "unit": ""
+        },
+        {
+          "name": "type activity",
+          "type": "string",
+          "unit": ""
+        },
+        {
+          "name": "median MET",
+          "type": "float",
+          "unit": "METs"
+        },
+        {
+          "name": "average MET",
+          "type": "float",
+          "unit": "METs"
+        },
+        {
+          "name": "duration",
+          "type": "int",
+          "unit": "minutes"
+        },
+        {
+          "name": "mean heart rate",
+          "type": "float",
+          "unit": "bpm"
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "unit": ""
+        },
+        {
+          "name": "low met minutes",
+          "type": "float",
+          "unit": "MET * minutes"
+        },
+        {
+          "name": "moderate met minutes",
+          "type": "float",
+          "unit": "MET * minutes"
+        },
+        {
+          "name": "high met minutes",
+          "type": "float",
+          "unit": "MET * minutes"
+        }
+      ],
+      "rows": [
+        [
+          "2026-12-04T07:33:00+01:00",
+          "2026-12-04T09:05:00+01:00",
+          "light",
+          1.9,
+          2.022,
+          92,
+          null,
+          "88a88be5-1e41-5b27-a966-7b214eaf3d70",
+          127.2,
+          30.6,
+          0.0
+        ],
+        [
+          "2026-12-04T09:24:00+01:00",
+          "2026-12-04T09:39:00+01:00",
+          "light",
+          2.2,
+          3.093,
+          15,
+          null,
+          "1cecc85a-d266-532f-864a-e300b4935d93",
+          9.0,
+          33.3,
+          0.0
+        ]
+      ]
+    }
+  }
+}

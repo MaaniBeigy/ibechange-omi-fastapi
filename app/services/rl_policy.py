@@ -266,6 +266,8 @@ def safe_actions(
     cap_day: int,
     cap_week: int,
     weekday: int,
+    *,
+    reserve_retry: bool = False,
 ) -> tuple[bool, bool]:
     """Return safe skip and send actions for the head of the queue."""
     if not items:
@@ -297,6 +299,10 @@ def safe_actions(
     send = can_send and _can_finish(
         items[1:], minute + spacing, sent_day + 1, sent_week + 1, *common
     )
+    # When both actions are safe, only wait if a failed first attempt
+    # next epoch would still leave one more grid opportunity for the queue.
+    if reserve_retry and skip and send:
+        skip = _can_finish(items, minute + 2 * grid, sent_day, sent_week, *common)
     if not skip and not send:
         raise InfeasibleQueueError("No safe action completes the supplied queue")
     return skip, send
@@ -573,6 +579,7 @@ def decide_epoch(
     floor_day: int | None = None,
     floor_week: int | None = None,
     exploration_seed: int | None = None,
+    reserve_retry: bool = False,
 ) -> EpochDecision:
     """Choose a safe action using current measurements and the full queue."""
     config = policy.metadata
@@ -593,6 +600,7 @@ def decide_epoch(
         int(config["cap_per_day"]),
         int(config["cap_per_week"]),
         weekday,
+        reserve_retry=reserve_retry,
     )
     state = build_observation(
         minute,

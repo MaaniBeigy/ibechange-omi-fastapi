@@ -517,3 +517,126 @@ def test_rct_rejects_unmapped_user(client):
     response = client.post("/physical_activity/", json=payload)
     assert response.status_code == 422
     assert "external IDs require a mapping" in response.text
+
+
+def test_rct_updated_physical_activity_with_multipleindicator_bouts(client):
+    from pathlib import Path
+
+    payload = json.loads(
+        (Path(__file__).parent / "fixtures/rct_physical_activity.json").read_text()
+    )
+    payload["userid"] = SAMPLE[0]["user_uuid"]
+    response = client.post("/physical_activity/", json=payload)
+    assert response.status_code == 200
+    inserted = response.json()["inserted"]
+    assert len(inserted) == 3
+    assert client.post("/physical_activity/", json=payload).json()["inserted"] == []
+
+    with Session(engine) as db:
+        summary = db.exec(
+            select(Event).where(Event.event_name == "physical_activity_summary")
+        ).one()
+        assert summary.event_start_time.isoformat() == "2026-12-04T00:00:00"
+        assert summary.event_end_time.isoformat() == "2026-12-05T00:00:00"
+        assert summary.characteristics["steps"] == 2448
+        assert summary.characteristics["high_activity_time"] is None
+        assert summary.characteristics["event_low_met_minutes"] == 136.2
+        assert summary.characteristics["event_moderate_met_minutes"] == 63.9
+        assert summary.characteristics["wearable_source"] == {
+            "dataid": payload["dataid"],
+            "day": "2026-12-04",
+            "analysiscompletedtime": "",
+        }
+
+        bouts = db.exec(
+            select(Event)
+            .where(Event.event_name == "low_intensity_physical_activity")
+            .order_by(Event.event_start_time)
+        ).all()
+        assert len(bouts) == 2
+        assert bouts[0].event_start_time.isoformat() == "2026-12-04T06:33:00"
+        assert bouts[0].event_end_time.isoformat() == "2026-12-04T08:05:00"
+        assert bouts[0].characteristics == {
+            "average MET": 2.022,
+            "duration": 92,
+            "mean heart rate": None,
+            "median MET": 1.9,
+            "low met minutes": 127.2,
+            "moderate met minutes": 30.6,
+            "high met minutes": 0.0,
+            "wearable_source": {
+                "dataid": payload["dataid"],
+                "day": "2026-12-04",
+                "analysiscompletedtime": "",
+                "activity_id": "88a88be5-1e41-5b27-a966-7b214eaf3d70",
+            },
+        }
+        assert bouts[1].event_start_time.isoformat() == "2026-12-04T08:24:00"
+        assert bouts[1].event_end_time.isoformat() == "2026-12-04T08:39:00"
+        assert (
+            bouts[1].characteristics["wearable_source"]["activity_id"]
+            == "1cecc85a-d266-532f-864a-e300b4935d93"
+        )
+
+
+def test_rct_physical_activity_intensities_blank_times_and_422_errors(client):
+    payload = {
+        "dataid": str(uuid.uuid4()),
+        "userid": SAMPLE[0]["user_uuid"],
+        "pillar_id": "physical_activity",
+        "day": "2026-12-04",
+        "starttime": "",
+        "endtime": "   ",
+        "analysiscompletedtime": "",
+        "data": {
+            "singleindicator": {
+                "vars": [{"name": "steps", "type": "int", "unit": ""}],
+                "rows": [[3000]],
+            },
+            "multipleindicators": {
+                "vars": [
+                    {"name": "start time", "type": "string", "unit": ""},
+                    {"name": "end time", "type": "string", "unit": ""},
+                    {"name": "type activity", "type": "string", "unit": ""},
+                    {"name": "average MET", "type": "float", "unit": "METs"},
+                    {"name": "duration", "type": "int", "unit": "minutes"},
+                    {"name": "mean heart rate", "type": "float", "unit": "bpm"},
+                ],
+                "rows": [
+                    [
+                        "2026-12-04T10:00:00+01:00",
+                        "2026-12-04T10:30:00+01:00",
+                        "moderate",
+                        4.2,
+                        30,
+                        128.0,
+                    ],
+                    [
+                        "2026-12-04T11:00:00+01:00",
+                        "2026-12-04T11:20:00+01:00",
+                        "vigorous",
+                        7.5,
+                        20,
+                        156.0,
+                    ],
+                ],
+            },
+        },
+    }
+    response = client.post("/physical_activity/", json=payload)
+    assert response.status_code == 200
+    names = {item["event_name"] for item in response.json()["inserted"]}
+    assert names == {
+        "physical_activity_summary",
+        "medium_intensity_physical_activity",
+        "high_intensity_physical_activity",
+    }
+
+    bad_envelope = json.loads(json.dumps(payload))
+    bad_envelope["starttime"] = "not-a-timestamp"
+    bad_envelope["endtime"] = "2026-12-04T12:00:00Z"
+    assert client.post("/physical_activity/", json=bad_envelope).status_code == 422
+
+    bad_bout = json.loads(json.dumps(payload))
+    bad_bout["data"]["multipleindicators"]["rows"][0][0] = "not-a-timestamp"
+    assert client.post("/physical_activity/", json=bad_bout).status_code == 422

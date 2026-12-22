@@ -87,6 +87,7 @@ def _link_sent_decision(db: Session, event: Event) -> None:
             RecommendationPlan.scheduled_for
             >= _aware_utc(event.event_start_time) - timedelta(minutes=60),
             (RecommendationPlan.is_deleted == False)
+            | (RecommendationPlan.submitted_at != None)
             | (RecommendationPlan.deleted_at >= _aware_utc(event.event_start_time)),
         )
         .order_by(RecommendationPlan.scheduled_for.desc())

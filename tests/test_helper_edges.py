@@ -1,8 +1,10 @@
 """Exercise timestamp and import helpers used by both update paths."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
+
+import pytest
 
 from app.models.user import User
 from app.utils import helpers
@@ -85,3 +87,58 @@ def test_ensure_user_accepts_existing_query_or_creates_new_one():
     assert created.id == user_id
     assert missing.added == [created]
     assert missing.flushed
+
+
+def test_parse_unix_ms_handles_valid_and_invalid_values():
+    assert helpers._parse_unix_ms(1796331030000) == datetime(
+        2026, 12, 3, 20, 50, 30, tzinfo=timezone.utc
+    )
+    assert helpers._parse_unix_ms(None) is None
+    assert helpers._parse_unix_ms(True) is None
+    assert helpers._parse_unix_ms("1796331030000") is None
+    assert helpers._parse_unix_ms(float("nan")) is None
+    assert helpers._parse_unix_ms(1e30) is None
+
+
+def test_multiple_row_times_supports_iso_and_legacy_rows():
+    start, end = helpers._multiple_row_times(
+        {
+            "id": "88a88be5-1e41-5b27-a966-7b214eaf3d70",
+            "start time": "2026-12-04T07:33:00+01:00",
+            "end time": "2026-12-04T09:05:00+01:00",
+        }
+    )
+    assert start == datetime(2026, 12, 4, 6, 33, tzinfo=timezone.utc)
+    assert end == datetime(2026, 12, 4, 8, 5, tzinfo=timezone.utc)
+
+    start, end = helpers._multiple_row_times(
+        {
+            "id": "2025-08-03_activity_1",
+            "start time": "12:23:00",
+            "end time": "12:37:00",
+        }
+    )
+    assert start == datetime(2025, 8, 3, 12, 23, tzinfo=timezone.utc)
+    assert end == datetime(2025, 8, 3, 12, 37, tzinfo=timezone.utc)
+
+    start, end = helpers._multiple_row_times(
+        {
+            "id": "88a88be5-1e41-5b27-a966-7b214eaf3d70",
+            "start time": "07:33:00+01:00",
+            "end time": "09:05:00+01:00",
+        },
+        default_day=date(2026, 12, 4),
+    )
+    assert start == datetime(2026, 12, 4, 6, 33, tzinfo=timezone.utc)
+    assert end == datetime(2026, 12, 4, 8, 5, tzinfo=timezone.utc)
+
+    with pytest.raises(ValueError, match="Missing activity timestamp"):
+        helpers._multiple_row_times({"id": "2025-08-03_activity_1", "start time": ""})
+    with pytest.raises(ValueError, match="Missing activity date"):
+        helpers._multiple_row_times(
+            {
+                "id": "88a88be5-1e41-5b27-a966-7b214eaf3d70",
+                "start time": "07:33:00",
+                "end time": "09:05:00",
+            }
+        )

@@ -454,3 +454,72 @@ def test_rct_rejects_unmapped_user(client):
     )
     assert response.status_code == 422
     assert "external IDs require a mapping" in response.text
+
+
+def test_rct_updated_emotional_wellbeing_2026_12_and_fallbacks(client):
+    from pathlib import Path
+
+    payload = json.loads(
+        (
+            Path(__file__).parent / "fixtures/rct_emotional_wellbeing_2026_12.json"
+        ).read_text()
+    )
+    payload["userid"] = SAMPLE[0]["user_uuid"]
+    response = client.post("/emotional_wellbeing/", json=payload)
+    assert response.status_code == 200
+    inserted = response.json()["inserted"]
+    assert len(inserted) == 1
+    assert inserted[0]["event_name"] == "sleep_summary"
+    assert inserted[0]["start_time"] == "2026-12-03T20:24:30Z"
+    assert inserted[0]["end_time"] == "2026-12-04T06:33:00Z"
+    assert client.post("/emotional_wellbeing/", json=payload).json()["inserted"] == []
+
+    # Fallback 1: missing bedtime_start/end uses sleep_start_time_thryve/end_time_thryve (unix_ms)
+    thryve_only = json.loads(json.dumps(payload))
+    names = [entry["name"] for entry in thryve_only["data"]["singleindicator"]["vars"]]
+    thryve_only["data"]["singleindicator"]["rows"][0][
+        names.index("bedtime_start")
+    ] = None
+    thryve_only["data"]["singleindicator"]["rows"][0][names.index("bedtime_end")] = None
+    thryve_response = client.post("/emotional_wellbeing/", json=thryve_only)
+    assert thryve_response.status_code == 200
+    assert thryve_response.json()["inserted"][0]["start_time"] == "2026-12-03T20:50:30Z"
+    assert thryve_response.json()["inserted"][0]["end_time"] == "2026-12-04T06:03:00Z"
+
+    # Fallback 2: missing bedtime and thryve sleep times uses UTC day envelope
+    day_only = json.loads(json.dumps(thryve_only))
+    day_only["data"]["singleindicator"]["rows"][0][
+        names.index("sleep_start_time_thryve")
+    ] = None
+    day_only["data"]["singleindicator"]["rows"][0][
+        names.index("sleep_end_time_thryve")
+    ] = None
+    day_response = client.post("/emotional_wellbeing/", json=day_only)
+    assert day_response.status_code == 200
+    assert day_response.json()["inserted"][0]["start_time"] == "2026-12-04T00:00:00Z"
+    assert day_response.json()["inserted"][0]["end_time"] == "2026-12-05T00:00:00Z"
+
+    # Multiple indicators accept singular alias and thryve unix_ms timestamps
+    multi = json.loads(json.dumps(payload))
+    multi["data"]["singleindicator"]["rows"] = []
+    multi["data"]["multipleindicator"] = multi["data"].pop("multipleindicators")
+    multi["data"]["multipleindicator"]["rows"] = [
+        thryve_only["data"]["singleindicator"]["rows"][0]
+    ]
+    multi_response = client.post("/emotional_wellbeing/", json=multi)
+    assert multi_response.status_code == 200
+    assert multi_response.json()["inserted"] == []  # already inserted identically above
+
+    # Invalid timestamps return 422 for both singleindicator and multipleindicators
+    bad_single = json.loads(json.dumps(payload))
+    bad_single["data"]["singleindicator"]["rows"][0][
+        names.index("bedtime_start")
+    ] = "bad-ts"
+    assert client.post("/emotional_wellbeing/", json=bad_single).status_code == 422
+
+    bad_multi = json.loads(json.dumps(payload))
+    bad_multi["data"]["singleindicator"]["rows"] = []
+    bad_multi["data"]["multipleindicators"]["rows"] = [
+        bad_single["data"]["singleindicator"]["rows"][0]
+    ]
+    assert client.post("/emotional_wellbeing/", json=bad_multi).status_code == 422

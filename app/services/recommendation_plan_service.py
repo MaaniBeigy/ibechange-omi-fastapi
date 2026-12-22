@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import logging
 import os
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
+from itertools import combinations
 from typing import Callable
 from zoneinfo import ZoneInfo
 
@@ -40,6 +42,8 @@ from app.utils.helpers import (
     _to_naive_utc,
     policy_timezone,
 )
+
+logger = logging.getLogger(__name__)
 
 DeadlineResolver = Callable[[Session, SelectedContent, dict, datetime], datetime | None]
 
@@ -218,6 +222,63 @@ def _delivery_counts(
     return planned, confirmed
 
 
+def _daily_candidates(items, sent_by_class, remaining_slots):
+    """Consider the largest ordered subsets first, breaking ties in CS order.
+
+    The CS contract limits this search to the daily cap (four items on INT).
+    Externally sent notifications can consume part of that budget after selection.
+    """
+    maximum = {
+        "recommendation": MAX_RECOMMENDATION_CLASS_PER_DAY,
+        "reminder": MAX_REMINDERS_PER_DAY,
+    }
+    minimum = {
+        "recommendation": MIN_RECOMMENDATION_CLASS_PER_DAY,
+        "reminder": MIN_REMINDERS_PER_DAY,
+    }
+    for size in range(min(len(items), remaining_slots), 0, -1):
+        for positions in combinations(range(len(items)), size):
+            counts = Counter(items[i].kind for i in positions)
+            if all(
+                minimum[kind] <= sent_by_class[kind] + count <= maximum[kind]
+                for kind, count in counts.items()
+            ):
+                yield positions
+
+
+def _log_exclusions(
+    selected, epoch, occurrences, items, kept, minute, sent_by_class, slots
+):
+    """Record which original CS entries could not fit at this decision epoch."""
+    used = Counter(items[i].kind for i in kept)
+    for position, item in enumerate(items):
+        if position in kept:
+            continue
+        index, _, content = occurrences[position]
+        limit = (
+            MAX_REMINDERS_PER_DAY
+            if item.kind == "reminder"
+            else MAX_RECOMMENDATION_CLASS_PER_DAY
+        )
+        if item.deadline_minute < minute:
+            reason = "deadline passed"
+        elif len(kept) >= slots:
+            reason = "daily or weekly notification limit"
+        elif sent_by_class[item.kind] + used[item.kind] >= limit:
+            reason = "content class limit"
+        else:
+            reason = "no slot with required spacing, quiet hours and deadlines"
+        logger.warning(
+            "Excluded from this epoch: plan=%s participant=%s epoch=%s index=%s content=%s reason=%s",
+            selected.source_plan_id,
+            selected.user_id,
+            epoch,
+            index,
+            content["id"],
+            reason,
+        )
+
+
 def generate_recommendation_plan(
     selected: SelectedContent,
     epoch: datetime,
@@ -257,7 +318,13 @@ def generate_recommendation_plan(
             RecommendationPlan.user_id == selected.user_id,
             RecommendationPlan.scheduled_for >= week_begin,
             RecommendationPlan.scheduled_for < day_end,
-            RecommendationPlan.is_deleted == False,
+            # A revision hides old proposals from dispatch immediately. A due
+            # or submitted attempt can still be awaiting its confirmation.
+            or_(
+                RecommendationPlan.is_deleted == False,
+                RecommendationPlan.submitted_at != None,
+                RecommendationPlan.deleted_at >= RecommendationPlan.scheduled_for,
+            ),
         )
     ).all()
     # A proposal is not a delivery. Keep unresolved proposals reserved for a
@@ -269,7 +336,6 @@ def generate_recommendation_plan(
         artifact.metadata.get("delivery_timeout_min", artifact.metadata["grid_min"])
     )
     confirmed_plans = []
-    pending_keys = set()
     sent_keys = set()
     for plan, recommendation in prior:
         decision = db.exec(
@@ -306,7 +372,9 @@ def generate_recommendation_plan(
         elif relevant and observed_at < _aware_utc(plan.scheduled_for) + timedelta(
             minutes=timeout
         ):
-            pending_keys.add(plan.occurrence_key)
+            # Until the grid timeout a possible in-flight send also blocks a
+            # reordered head: the blackout applies across the entire user.
+            return None
     planned_counts, confirmed_counts = _delivery_counts(
         db, user.id, confirmed_plans, week_begin, day_end, zone, observed_at
     )
@@ -331,12 +399,11 @@ def generate_recommendation_plan(
         occurrences.append(row)
     if not occurrences:
         return None
-    # Wait for the head proposal to be confirmed or time out before retrying.
-    if occurrences[0][1] in pending_keys:
-        return None
 
     policy = prepare_policy(db, user.id, artifact, observed_at)
-    history = observed_history(db, user.id, observed_at, policy.metadata, zone)
+    history = observed_history(
+        db, user.id, observed_at, policy.metadata, zone, decision_at=epoch
+    )
     sent_recommendation_class = sum(
         count
         for identity, count in combined_counts.items()
@@ -347,16 +414,29 @@ def generate_recommendation_plan(
         for identity, count in combined_counts.items()
         if identity[0] == day and identity[2] == "reminder"
     )
-    remaining_by_class = {
-        "recommendation": max(
-            0, MAX_RECOMMENDATION_CLASS_PER_DAY - sent_recommendation_class
-        ),
-        "reminder": max(0, MAX_REMINDERS_PER_DAY - sent_reminders),
-    }
     sent_day = sum(
         count for identity, count in combined_counts.items() if identity[0] == day
     )
-    remaining_total = max(0, int(policy.metadata["cap_per_day"]) - sent_day)
+    sent_week = sum(combined_counts.values())
+    daily = selected.delivery_date is not None
+    sent_by_class = {
+        "recommendation": sent_recommendation_class,
+        "reminder": sent_reminders,
+    }
+    day_cap = int(policy.metadata["cap_per_day"])
+    # Enforce the structural CS contract first. Allow recovery only within
+    # these bounds. Legacy queues instead carry excess content to another day.
+    remaining_by_class = {
+        "recommendation": MAX_RECOMMENDATION_CLASS_PER_DAY,
+        "reminder": MAX_REMINDERS_PER_DAY,
+    }
+    remaining_total = day_cap
+    if not daily:
+        remaining_total = max(0, day_cap - sent_day)
+        for kind in remaining_by_class:
+            remaining_by_class[kind] = max(
+                0, remaining_by_class[kind] - sent_by_class[kind]
+            )
     today_occurrences = []
     for row in occurrences:
         kind = policy_kind(row[2]["type"])
@@ -438,45 +518,71 @@ def generate_recommendation_plan(
         items.append(QueueItem(content["type"], deadline_minute, earliest_minute))
         deadlines.append(deadline)
 
-    sent_week = sum(combined_counts.values())
-    since_last = history.since_last
-    mission_minute = max(
-        (item.deadline_minute for item in items if item.kind == "reminder"),
-        default=None,
+    wearable = wearable_observation(db, user.id, observed_at) if wearer else None
+    seed = int.from_bytes(
+        hashlib.sha256(
+            f"{user.id}:{epoch.isoformat()}:{policy.metadata.get('seed', 0)}".encode()
+        ).digest()[:8],
+        "big",
     )
-    if selected.task_scheduled_for is not None:
-        task_time = _aware_utc(selected.task_scheduled_for).astimezone(zone)
-        mission_minute = task_time.hour * 60 + task_time.minute
-    decision = decide_epoch(
-        policy,
-        tuple(items),
-        minute,
-        local_epoch.weekday(),
-        sent_day,
-        sent_week,
-        since_last,
-        history.engagement_ema,
-        history.recent_opens,
-        history.recent_delays,
-        mission_minute,
-        wearable_observation(db, user.id, observed_at) if wearer else None,
-        floor_day=(
-            (
-                MIN_RECOMMENDATION_CLASS_PER_DAY
-                if "recommendation" in available_kinds
-                else 0
+    slots = min(day_cap - sent_day, int(policy.metadata["cap_per_week"]) - sent_week)
+    candidates = (
+        _daily_candidates(items, sent_by_class, slots)
+        if daily
+        else [tuple(range(len(items)))]
+    )
+    for positions in candidates:
+        queue = tuple(items[i] for i in positions)
+        kinds = {item.kind for item in queue}
+        mission_minute = max(
+            (item.deadline_minute for item in queue if item.kind == "reminder"),
+            default=None,
+        )
+        if selected.task_scheduled_for is not None:
+            task_time = _aware_utc(selected.task_scheduled_for).astimezone(zone)
+            mission_minute = task_time.hour * 60 + task_time.minute
+        try:
+            decision = decide_epoch(
+                policy,
+                queue,
+                minute,
+                local_epoch.weekday(),
+                sent_day,
+                sent_week,
+                history.since_last,
+                history.engagement_ema,
+                history.recent_opens,
+                history.recent_delays,
+                mission_minute,
+                wearable,
+                floor_day=(
+                    (
+                        MIN_RECOMMENDATION_CLASS_PER_DAY
+                        if "recommendation" in kinds
+                        else 0
+                    )
+                    + (MIN_REMINDERS_PER_DAY if "reminder" in kinds else 0)
+                ),
+                floor_week=0,
+                exploration_seed=seed,
+                reserve_retry=daily,
             )
-            + (MIN_REMINDERS_PER_DAY if "reminder" in available_kinds else 0)
-        ),
-        floor_week=0,
-        exploration_seed=int.from_bytes(
-            hashlib.sha256(
-                f"{user.id}:{epoch.isoformat()}:{policy.metadata.get('seed', 0)}".encode()
-            ).digest()[:8],
-            "big",
-        ),
-    )
-    index, key, content = occurrences[0]
+        except InfeasibleQueueError:
+            if not daily:
+                raise
+            continue
+        break
+    else:
+        _log_exclusions(
+            selected, epoch, occurrences, items, (), minute, sent_by_class, slots
+        )
+        raise InfeasibleQueueError("No safe action for any remaining CS item")
+    if len(positions) < len(items):
+        _log_exclusions(
+            selected, epoch, occurrences, items, positions, minute, sent_by_class, slots
+        )
+    head = positions[0]
+    index, key, content = occurrences[head]
     policy_version = (
         f"{decision.policy_version}-omi-limits-"
         f"{MIN_RECOMMENDATION_CLASS_PER_DAY}-{MAX_RECOMMENDATION_CLASS_PER_DAY}-"
@@ -520,7 +626,7 @@ def generate_recommendation_plan(
         occurrence_key=key,
         content_type=content["type"],
         mission_process_id=content.get("mission_process_id"),
-        deadline=deadlines[0],
+        deadline=deadlines[head],
         policy_version=policy_version,
         scheduled_for=epoch,
     )

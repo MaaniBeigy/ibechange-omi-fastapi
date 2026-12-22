@@ -1276,26 +1276,192 @@ def test_wearable_observation_missing_or_invalid_inputs(database, epoch, monkeyp
     with Session(engine) as db:
         db.add(User(id=user_id))
         db.flush()
-        db.add(
-            Event(
-                user_id=user_id,
-                event_name="sleep_summary",
-                event_start_time=(epoch - timedelta(hours=2)).replace(tzinfo=None),
-                event_end_time=(epoch - timedelta(hours=1)).replace(tzinfo=None),
-                created_at=epoch - timedelta(minutes=30),
-                characteristics={"sleep_efficiency_thryve": 101},
-            )
+        db.add_all(
+            [
+                Event(
+                    user_id=user_id,
+                    event_name="sleep_summary",
+                    event_start_time=(epoch - timedelta(hours=2)).replace(tzinfo=None),
+                    event_end_time=(epoch - timedelta(hours=1)).replace(tzinfo=None),
+                    created_at=epoch - timedelta(minutes=30),
+                    characteristics={"sleep_efficiency_thryve": 101},
+                ),
+                Event(
+                    user_id=user_id,
+                    event_name="sleep_summary",
+                    event_start_time=(epoch - timedelta(hours=3)).replace(tzinfo=None),
+                    event_end_time=(epoch - timedelta(hours=2)).replace(tzinfo=None),
+                    created_at=epoch - timedelta(minutes=30),
+                    characteristics={
+                        "sleep_efficiency_thryve": 85.0,
+                        "wearable_source": {
+                            "analysiscompletedtime": "2026-12-04T08:00:00"
+                        },
+                    },
+                ),
+                Event(
+                    user_id=user_id,
+                    event_name="sleep_summary",
+                    event_start_time=(epoch - timedelta(hours=4)).replace(tzinfo=None),
+                    event_end_time=(epoch - timedelta(hours=3)).replace(tzinfo=None),
+                    created_at=epoch - timedelta(minutes=30),
+                    characteristics={
+                        "sleep_efficiency_thryve": 85.0,
+                        "wearable_source": {"analysiscompletedtime": "invalid"},
+                    },
+                ),
+                Event(
+                    user_id=user_id,
+                    event_name="sleep_summary",
+                    event_start_time=(epoch - timedelta(hours=5)).replace(tzinfo=None),
+                    event_end_time=(epoch - timedelta(hours=4)).replace(tzinfo=None),
+                    created_at=epoch - timedelta(minutes=30),
+                    characteristics={"sleep_efficiency_thryve": True},
+                ),
+                Event(
+                    user_id=user_id,
+                    event_name="physical_activity_summary",
+                    event_start_time=(epoch - timedelta(days=2)).replace(tzinfo=None),
+                    event_end_time=(epoch - timedelta(days=1)).replace(tzinfo=None),
+                    created_at=epoch - timedelta(hours=1),
+                    characteristics={"steps": -5, "score": None},
+                ),
+            ]
         )
         db.commit()
-        monkeypatch.delenv("POLICY_SLEEP_EFFICIENCY_MEAN_PCT", raising=False)
-        monkeypatch.delenv("POLICY_SLEEP_EFFICIENCY_STD_PCT", raising=False)
+        for key in (
+            "POLICY_SLEEP_EFFICIENCY_MEAN_PCT",
+            "POLICY_SLEEP_EFFICIENCY_STD_PCT",
+            "POLICY_STEPS_MEAN",
+            "POLICY_STEPS_STD",
+            "POLICY_ACTIVITY_SCORE_MEAN",
+            "POLICY_ACTIVITY_SCORE_STD",
+        ):
+            monkeypatch.delenv(key, raising=False)
         assert wearable_observation(db, user_id, epoch) == {"wearable_present": 0.0}
         monkeypatch.setenv("POLICY_SLEEP_EFFICIENCY_MEAN_PCT", "84")
+        with pytest.raises(ValueError, match="Both sleep efficiency"):
+            wearable_observation(db, user_id, epoch)
         monkeypatch.setenv("POLICY_SLEEP_EFFICIENCY_STD_PCT", "10")
+        monkeypatch.setenv("POLICY_STEPS_MEAN", "5000")
+        monkeypatch.setenv("POLICY_STEPS_STD", "2000")
+        monkeypatch.setenv("POLICY_ACTIVITY_SCORE_MEAN", "75")
+        monkeypatch.setenv("POLICY_ACTIVITY_SCORE_STD", "10")
         assert wearable_observation(db, user_id, epoch) == {"wearable_present": 0.0}
         monkeypatch.setenv("POLICY_SLEEP_EFFICIENCY_STD_PCT", "0")
         with pytest.raises(ValueError, match="positive std"):
             wearable_observation(db, user_id, epoch)
+
+
+def test_updated_wearable_payloads_feed_rl_state_and_steps(database, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from app.services.artemis_wearable_service import process_wearable_message
+    from app.services.rl_policy import state_fields
+    from app.services.wearable_observations import wearable_observation
+
+    client, engine = database
+    user_id = uuid4()
+    same_day_epoch = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    next_day_epoch = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+    physical_doc = json.loads(
+        (Path(__file__).parent / "fixtures/rct_physical_activity.json").read_text()
+    )
+    physical_doc["userid"] = str(user_id)
+    sleep_doc = json.loads(
+        (
+            Path(__file__).parent / "fixtures/rct_emotional_wellbeing_2026_12.json"
+        ).read_text()
+    )
+    sleep_doc["userid"] = str(user_id)
+
+    monkeypatch.setenv("POLICY_SLEEP_EFFICIENCY_MEAN_PCT", "78")
+    monkeypatch.setenv("POLICY_SLEEP_EFFICIENCY_STD_PCT", "10")
+    monkeypatch.setenv("POLICY_STEPS_MEAN", "4448")
+    monkeypatch.setenv("POLICY_STEPS_STD", "1000")
+    monkeypatch.setenv("POLICY_ACTIVITY_SCORE_MEAN", "70")
+    monkeypatch.setenv("POLICY_ACTIVITY_SCORE_STD", "10")
+
+    with Session(engine) as db:
+        assert process_wearable_message(physical_doc, "rl-pa-1", db)
+        assert process_wearable_message(sleep_doc, "rl-ew-1", db)
+        # Backdate ingestion timestamp so both summaries were known before the epochs.
+        for event in db.exec(select(Event).where(Event.user_id == user_id)).all():
+            event.created_at = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
+            db.add(event)
+        user = db.get(User, user_id)
+        user.characteristics = {"attributes": {"wearable": "yes"}}
+        db.add(user)
+        db.commit()
+
+        # On 2026-12-04 12:00 UTC, sleep completed at 06:33 UTC is available,
+        # while the full-day 2026-12-04 step summary (ends 2026-12-05 00:00 UTC) is not.
+        assert wearable_observation(db, user_id, same_day_epoch) == {
+            "wearable_present": 1.0,
+            "sleep_efficiency": -2.0,
+        }
+        # On 2026-12-05 12:00 UTC, both sleep_efficiency and steps are available;
+        # activity_score stays missing (0.0 in state) since the new JSON has no score.
+        assert wearable_observation(db, user_id, next_day_epoch) == {
+            "wearable_present": 1.0,
+            "sleep_efficiency": -2.0,
+            "steps": -2.0,
+        }
+        # Add a completed legacy summary with an activity score to cover score mapping.
+        db.add(
+            Event(
+                user_id=user_id,
+                event_name="physical_activity_summary",
+                event_start_time=datetime(2026, 12, 3, 0, 0),
+                event_end_time=datetime(2026, 12, 4, 0, 0),
+                created_at=datetime(2026, 12, 4, 1, 0, tzinfo=timezone.utc),
+                characteristics={"score": 85, "steps": 6000},
+            )
+        )
+        db.commit()
+        assert wearable_observation(db, user_id, next_day_epoch) == {
+            "wearable_present": 1.0,
+            "sleep_efficiency": -2.0,
+            "steps": -2.0,
+            "activity_score": 1.5,
+        }
+
+        # Verify activity-score-only and steps-only calibration modes independently.
+        monkeypatch.delenv("POLICY_SLEEP_EFFICIENCY_MEAN_PCT")
+        monkeypatch.delenv("POLICY_SLEEP_EFFICIENCY_STD_PCT")
+        monkeypatch.delenv("POLICY_STEPS_MEAN")
+        monkeypatch.delenv("POLICY_STEPS_STD")
+        assert wearable_observation(db, user_id, next_day_epoch) == {
+            "wearable_present": 1.0,
+            "activity_score": 1.5,
+        }
+        monkeypatch.delenv("POLICY_ACTIVITY_SCORE_MEAN")
+        monkeypatch.delenv("POLICY_ACTIVITY_SCORE_STD")
+        monkeypatch.setenv("POLICY_STEPS_MEAN", "4448")
+        monkeypatch.setenv("POLICY_STEPS_STD", "1000")
+        assert wearable_observation(db, user_id, next_day_epoch) == {
+            "wearable_present": 1.0,
+            "steps": -2.0,
+        }
+        monkeypatch.setenv("POLICY_SLEEP_EFFICIENCY_MEAN_PCT", "78")
+        monkeypatch.setenv("POLICY_SLEEP_EFFICIENCY_STD_PCT", "10")
+        monkeypatch.setenv("POLICY_ACTIVITY_SCORE_MEAN", "70")
+        monkeypatch.setenv("POLICY_ACTIVITY_SCORE_STD", "10")
+
+    _post_queue(client, next_day_epoch, user_id, uuid4(), [_content("R-wear")])
+    monkeypatch.setattr(router, "_next_epoch", lambda *_: next_day_epoch)
+    assert _query(client, next_day_epoch).status_code == 200
+    with Session(engine) as db:
+        decision = db.exec(
+            select(PolicyDecision).where(PolicyDecision.user_id == user_id)
+        ).one()
+        fields = state_fields(True)
+        assert decision.policy_version.startswith("con_cddqn-wearer-")
+        assert decision.state[fields.index("wearable_present")] == 1.0
+        assert decision.state[fields.index("steps")] == -2.0
+        assert decision.state[fields.index("activity_score")] == 1.5
+        assert decision.state[fields.index("sleep_efficiency")] == -2.0
 
 
 def test_failed_send_retries_same_occurrence_and_confirmed_send_empties_queue(

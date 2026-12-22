@@ -37,9 +37,15 @@ def _identity(event: Event) -> tuple:
 
 
 def observed_history(
-    db: Session, user_id, now: datetime, metadata: dict, zone: ZoneInfo
+    db: Session,
+    user_id,
+    now: datetime,
+    metadata: dict,
+    zone: ZoneInfo,
+    *,
+    decision_at: datetime | None = None,
 ) -> ObservedHistory:
-    """Read only deliveries with response windows closed by the decision time."""
+    """Observe feedback through now and measure spacing at the target epoch."""
     now_utc = _aware_utc(now)
     rows = db.exec(
         select(Event)
@@ -117,8 +123,11 @@ def observed_history(
         week_start <= _aware_utc(row.event_start_time).astimezone(zone).date() <= day
         for row in sends
     )
+    # Compare timestamps directly so a fractional-second poll cannot round
+    # a boundary such as 60 minutes down to 59.99999999999999.
+    target = _aware_utc(decision_at) if decision_at is not None else now_utc
     since_last = (
-        max((now_utc - _aware_utc(sends[-1].event_start_time)).total_seconds() / 60, 0)
+        max((target - _aware_utc(sends[-1].event_start_time)).total_seconds() / 60, 0)
         if sends
         else 10080.0
     )
